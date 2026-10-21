@@ -16,6 +16,20 @@ const { VOICE_ROOM_ROLE, HISTORY_TYPE } = require("../types/constant");
 const TOKEN_TTL_SECONDS = 24 * 3600;
 const USER_PUBLIC_FIELDS = "_id name image uniqueId gender country countryFlagImage isVip isHost wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName perks";
 
+//what other people see of a user in room events (entry effect, vehicle, nameplate, bubble)
+const publicLook = (u) => ({
+  _id: u._id,
+  name: u.name,
+  image: u.image,
+  perks: u.perks || [],
+  nobilityName: u.nobilityName || "",
+  svipLevel: u.svipLevel || 0,
+  displayRoles: u.displayRoles || [],
+  entry: u.equipped?.entry?.image ? u.equipped.entry : null,
+  vehicle: u.equipped?.vehicle?.image ? u.equipped.vehicle : null,
+  bubble: u.equipped?.bubble?.image ? u.equipped.bubble : null,
+});
+
 const socketRoom = (roomObjectId) => `voice:${roomObjectId}`;
 const moderatorSocketRoom = (roomObjectId) => `voice:${roomObjectId}:mods`;
 
@@ -271,6 +285,7 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
 
 module.exports = {
   USER_PUBLIC_FIELDS,
+  publicLook,
   socketRoom,
   moderatorSocketRoom,
   buildRtcToken,

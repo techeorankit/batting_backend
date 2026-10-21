@@ -35,10 +35,13 @@ const VoiceRoom = require("./models/voiceRoom.model");
 const VoiceRoomMember = require("./models/voiceRoomMember.model");
 
 //presence does not survive a restart: start every room empty
+//(demo rooms then get their seeded cast back, see util/voiceRoomDemo.js)
 Promise.all([
   VoiceRoomMember.deleteMany({}),
   VoiceRoom.updateMany({}, { $set: { participantCount: 0, "seats.$[].userId": null, "seats.$[].agoraUid": 0, "seats.$[].isMuted": false, "seats.$[].isSelfMuted": false } }),
-]).catch((error) => console.error("Voice room presence reset failed:", error?.message));
+])
+  .then(() => require("./util/voiceRoomDemo").start())
+  .catch((error) => console.error("Voice room presence reset failed:", error?.message));
 
 io.on("connection", async (socket) => {
   console.log("Socket Connection done Client ID: ", socket.id);

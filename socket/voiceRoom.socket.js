@@ -20,19 +20,7 @@ const MESSAGE_INTERVAL_MS = 700;
 
 const hasPerk = async (userId, perk) => Boolean(await User.exists({ _id: userId, perks: perk }));
 
-//what other people see of a user in room events (entry effect, vehicle, nameplate, bubble)
-const publicLook = (u) => ({
-  _id: u._id,
-  name: u.name,
-  image: u.image,
-  perks: u.perks || [],
-  nobilityName: u.nobilityName || "",
-  svipLevel: u.svipLevel || 0,
-  displayRoles: u.displayRoles || [],
-  entry: u.equipped?.entry?.image ? u.equipped.entry : null,
-  vehicle: u.equipped?.vehicle?.image ? u.equipped.vehicle : null,
-  bubble: u.equipped?.bubble?.image ? u.equipped.bubble : null,
-});
+const { publicLook } = svc;
 
 //Voice party room events. Identity comes from a verified Firebase ID token sent in voiceRoomJoin,
 //never from ids the client puts in later payloads.
@@ -76,7 +64,7 @@ module.exports = (socket) => {
         socket.leave(svc.moderatorSocketRoom(socket.data.voice.roomObjectId));
       }
 
-      socket.data.voice = { userId: String(user._id), roomObjectId: String(room._id), agoraUid: member.agoraUid, name: user.name, image: user.image, look: publicLook(user) };
+      socket.data.voice = { userId: String(user._id), roomObjectId: String(room._id), agoraUid: member.agoraUid, name: user.name, image: user.image, look: publicLook(user), isDemo: Boolean(room.isDemo) };
       socket.join(svc.socketRoom(room._id));
       if (svc.isModerator(room, user._id)) socket.join(svc.moderatorSocketRoom(room._id));
 
@@ -87,6 +75,8 @@ module.exports = (socket) => {
       //entry effect / vehicle / nobility arrival is shown to everyone, including the user who joined
       const look = publicLook(user);
       if (look.entry || look.vehicle || look.perks.includes("entry_effect") || look.nobilityName) io.in(svc.socketRoom(room._id)).emit("voiceRoomEntry", { user: look, at: Date.now() });
+      //demo rooms: recent chat so the newcomer does not walk into a silent room
+      if (room.isDemo) require("../util/voiceRoomDemo").backlog(socket, room._id).catch((e) => console.error("voice demo backlog", e?.message));
     } catch (error) {
       console.error("voiceRoomJoin", error?.message);
       fail("Could not join the room.");
@@ -265,6 +255,7 @@ module.exports = (socket) => {
     const text = String(parse(data).text || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 300);
     if (!text) return;
     io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomMessage", { type: "text", text, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: now });
+    if (ctx.isDemo) require("../util/voiceRoomDemo").react(ctx.roomObjectId, "message", ctx.name);
   });
 
   socket.on("voiceGift", async (data) => {
@@ -284,6 +275,7 @@ module.exports = (socket) => {
         totalCoin: result.totalCoin,
         at: Date.now(),
       });
+      if (ctx.room.isDemo) require("../util/voiceRoomDemo").react(ctx.room._id, "gift", ctx.name, result.receiver._id);
     } catch (error) {
       if (error instanceof svc.VoiceGiftError) return socket.emit("voiceGiftAck", { requestId, error: error.message });
       console.error("voiceGift", error?.message);

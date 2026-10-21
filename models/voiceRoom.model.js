@@ -43,6 +43,14 @@ const voiceRoomSchema = new mongoose.Schema(
     participantCount: { type: Number, default: 0 },
     giftCoins: { type: Number, default: 0 }, //room popularity
     lastActiveAt: { type: Date, default: Date.now },
+    //demo rooms (scripts/seedRoyalDemo.js): the cast is put back on its seats after every restart
+    //and util/voiceRoomDemo.js plays chat, gifts and entries while real users are listening
+    isDemo: { type: Boolean, default: false },
+    demoCast: {
+      type: [{ userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, seatIndex: { type: Number, default: -1 }, _id: false }], //-1 = audience
+      default: [],
+      select: false,
+    },
   },
   {
     timestamps: true,
