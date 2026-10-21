@@ -4,6 +4,7 @@
  *
  *   node scripts/seedRoyalDemo.js           insert (refuses to run twice)
  *   node scripts/seedRoyalDemo.js --extras  then: coin history, lucky wheel, BD agencies, staff roles, audit log, complaints
+ *   node scripts/seedRoyalDemo.js --real    fill every Me / profile option for real accounts (new accounts only)
  *   node scripts/seedRoyalDemo.js --reset   remove everything this script inserted and undo its changes
  *
  * People come from scripts/seedDemoData.js when that seed exists (they already have photos, chats and
@@ -153,7 +154,7 @@ const STORE = [
   ["bubble", "Violet Star Bubble", "bubble_violet_star", 5000, 7, false],
   ["headwear", "King's Crown", ["1f451", "head_crown"], 18000, 7, true],
   ["headwear", "Gentleman Top Hat", ["1f3a9", "head_tophat"], 7000, 7, false],
-  ["headwear", "Party Hat", ["1f973", "head_party"], 3000, 7, false],
+  ["headwear", "Royal Sun Hat", ["1f452", "head_sunhat"], 3000, 7, false],
   ["headwear", "Flower Crown", ["1f33a", "head_flower"], 5000, 7, false],
   ["headwear", "Graduate Cap", ["1f393", "head_grad"], 4000, 7, false],
 ];
@@ -252,6 +253,11 @@ async function reset() {
     }
     console.log(`  ~ ${String(record.touchedUsers.length).padStart(5)}  users restored`);
   }
+  //real accounts: give back exactly what --real added
+  for (const c of record.realCharm || []) await User.updateOne({ _id: c.userId }, { $inc: { charm: -c.amount } });
+  for (const w of record.realWealth || []) await User.updateOne({ _id: w.userId }, { $inc: { wealth: -w.amount } });
+  if (record.realDiamonds?.length) await User.updateMany({ _id: { $in: record.realDiamonds } }, { $set: { diamonds: 0 } });
+  for (const m of record.realMomentCounts || []) await Moment.updateOne({ _id: m.momentId }, { $inc: { likeCount: -m.likes, commentCount: -m.comments } });
   if (record.agencyBd?.length) await db.collection("agencies").updateMany({ _id: { $in: record.agencyBd } }, { $set: { bdUserId: null } });
   if (record.medalImages?.length) await Medal.updateMany({ _id: { $in: record.medalImages } }, { $set: { image: "" } });
   if (record.tierImages?.length) await MembershipTier.updateMany({ _id: { $in: record.tierImages } }, { $set: { badgeImage: "" } });
@@ -591,8 +597,8 @@ async function seed() {
   //------------------------------------------------ announcements and BD
   console.log("Announcements and BD:");
   if ((await Announcement.countDocuments()) === 0) {
-    const banner = await emoji("1f4e2", "announcement");
-    await insert(Announcement, ANNOUNCEMENTS.map(([category, title, body, sort], i) => ({ category, title, body, image: i === 0 ? banner : "", link: "", isActive: true, sort, createdAt: daysAgo(0, 10) })));
+    const banners = [art("banner_welcome"), art("banner_pk"), art("banner_mall")];
+    await insert(Announcement, ANNOUNCEMENTS.map(([category, title, body, sort], i) => ({ category, title, body, image: banners[i] || "", link: "", isActive: true, sort, createdAt: daysAgo(0, 10) })));
   } else {
     console.log("  = keep   announcements (already has data)");
   }
@@ -799,18 +805,149 @@ async function extras() {
   console.log("Extras done.");
 }
 
+//---------------------------------------------------------------- real accounts (run any time; each account once)
+//fills every Me / profile option for real accounts: friends, medals, diamonds, gift wall and supporters,
+//a past complaint, and likes / comments on their own moments
+async function realAccounts() {
+  const db = mongoose.connection.db;
+  const record = await db.collection("seed_meta").findOne({ _id: META_ID });
+  if (!record) {
+    console.log("Run the seeder first.");
+    return;
+  }
+  const Report = require("../models/report.model");
+  const ids = (name) => record.ids?.[name] || [];
+  const seeded = [...(record.touchedUsers || []), ...ids("users")];
+  const done = (record.realDone || []).map(str);
+  const pool = await User.find({ _id: { $in: seeded }, isBlock: false }).select("_id name gender").lean();
+  const realUsers = await User.find({ _id: { $nin: [...seeded, ...done.map((d) => new mongoose.Types.ObjectId(d))] }, isBlock: false, isHost: { $ne: true } })
+    .select("_id name diamonds")
+    .sort({ createdAt: -1 })
+    .limit(200)
+    .lean();
+  if (!pool.length || !realUsers.length) {
+    console.log(`Nothing to do (seeded people: ${pool.length}, new real accounts: ${realUsers.length}).`);
+    return;
+  }
+
+  const usedHistoryIds = new Set(await History.distinct("uniqueId"));
+  const historyId = () => {
+    let id;
+    do id = `HIS-${crypto.randomUUID().replace(/-/g, "").slice(0, 6)}`;
+    while (usedHistoryIds.has(id));
+    usedHistoryIds.add(id);
+    return id;
+  };
+  const gifts = await db.collection("gifts").find({ isDelete: { $ne: true } }).project({ _id: 1, coin: 1, image: 1, type: 1 }).toArray();
+  const rooms = await VoiceRoom.find({ _id: { $in: ids("voicerooms") } }).select("_id").lean();
+  const medals = await Medal.find({ isActive: true }).select("_id").lean();
+  const hostsList = await Host.find({ status: 2, isBlock: false }).select("_id").limit(30).lean();
+
+  const follows = [];
+  const userMedals = [];
+  const histories = [];
+  const reports = [];
+  const likes = [];
+  const comments = [];
+  const charm = [];
+  const diamonds = [];
+  const momentCounts = [];
+  const wealth = [];
+  for (const real of realUsers) {
+    //follow back some of the people who follow them: they become friends
+    const fans = (await UserFollow.find({ followingId: real._id, followerId: { $in: pool.map((u) => u._id) } }).select("followerId").limit(20).lean()).map((f) => f.followerId);
+    const already = new Set((await UserFollow.find({ followerId: real._id }).select("followingId").lean()).map((f) => str(f.followingId)));
+    for (const id of sample(fans, 6)) if (!already.has(str(id))) follows.push({ followerId: real._id, followingId: id, createdAt: daysAgo(0, 4) });
+    for (const u of sample(pool, 3)) if (!already.has(str(u._id)) && !fans.some((f) => str(f) === str(u._id))) follows.push({ followerId: real._id, followingId: u._id, createdAt: daysAgo(0, 4) });
+
+    const owned = new Set((await UserMedal.find({ userId: real._id }).select("medalId").lean()).map((m) => str(m.medalId)));
+    for (const m of sample(medals.filter((m) => !owned.has(str(m._id))), 2)) userMedals.push({ userId: real._id, medalId: m._id, source: "admin", expiresAt: null, isWorn: true, createdAt: daysAgo(0, 3) });
+
+    if (!real.diamonds) {
+      await User.updateOne({ _id: real._id }, { $set: { diamonds: 2500 } });
+      diamonds.push(real._id);
+    }
+
+    //gifts other people sent them in voice rooms: gift wall, supporters, charm
+    let received = 0;
+    if (gifts.length && rooms.length) {
+      for (const sender of sample(pool, 12)) {
+        const gift = pick(gifts);
+        const giftCount = gift.coin <= 50 ? pick([1, 5, 10]) : 1;
+        const at = daysAgo(0, 6);
+        received += gift.coin * giftCount;
+        histories.push({
+          uniqueId: historyId(), type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: sender._id, receiverUserId: real._id, voiceRoomId: pick(rooms)._id,
+          giftId: gift._id, giftCoin: gift.coin, giftImage: gift.image || "", giftType: gift.type || 1, giftCount,
+          userCoin: gift.coin * giftCount, adminCoin: gift.coin * giftCount, date: dateStr(at), createdAt: at,
+        });
+      }
+      await User.updateOne({ _id: real._id }, { $inc: { charm: received } });
+      charm.push({ userId: real._id, amount: received });
+
+      //and a few they sent, so their wealth level and the rankings include them
+      let sent = 0;
+      for (const receiver of sample(pool, 6)) {
+        const gift = pick(gifts);
+        const giftCount = gift.coin <= 50 ? pick([5, 10, 99]) : pick([1, 2]);
+        const at = daysAgo(0, 6);
+        sent += gift.coin * giftCount;
+        histories.push({
+          uniqueId: historyId(), type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: real._id, receiverUserId: receiver._id, voiceRoomId: pick(rooms)._id,
+          giftId: gift._id, giftCoin: gift.coin, giftImage: gift.image || "", giftType: gift.type || 1, giftCount,
+          userCoin: gift.coin * giftCount, adminCoin: gift.coin * giftCount, date: dateStr(at), createdAt: at,
+        });
+      }
+      await User.updateOne({ _id: real._id }, { $inc: { wealth: sent } });
+      wealth.push({ userId: real._id, amount: sent });
+    }
+
+    if (hostsList.length) {
+      reports.push({
+        reporterId: real._id, reporterRole: "user", targetId: pick(hostsList)._id, targetRole: "host", reason: "Host did not reply after accepting the call.",
+        category: "Did not answer", evidenceImage: "", status: 2, proceedAt: daysAgo(0, 1), createdAt: daysAgo(1, 3),
+      });
+    }
+
+    for (const m of await Moment.find({ userId: real._id, isHidden: false }).select("_id").limit(10).lean()) {
+      const likedBy = new Set((await MomentLike.find({ momentId: m._id }).select("userId").lean()).map((l) => str(l.userId)));
+      const newLikes = sample(pool.filter((u) => !likedBy.has(str(u._id))), rand(3, 9));
+      for (const u of newLikes) likes.push({ momentId: m._id, userId: u._id, createdAt: daysAgo(0, 2) });
+      const newComments = sample(pool, rand(1, 3)).map((u) => ({ momentId: m._id, userId: u._id, text: pick(COMMENTS), replyToUserId: null, createdAt: daysAgo(0, 2) }));
+      comments.push(...newComments);
+      await Moment.updateOne({ _id: m._id }, { $inc: { likeCount: newLikes.length, commentCount: newComments.length } });
+      momentCounts.push({ momentId: m._id, likes: newLikes.length, comments: newComments.length });
+    }
+  }
+
+  await insert(UserFollow, follows);
+  await insert(UserMedal, userMedals);
+  await insert(History, histories);
+  await insert(Report, reports);
+  await insert(MomentLike, likes);
+  await insert(MomentComment, comments);
+
+  const push = Object.fromEntries(Object.entries(meta.ids).map(([k, v]) => [`ids.${k}`, { $each: v }]));
+  await db.collection("seed_meta").updateOne(
+    { _id: META_ID },
+    { $push: { ...push, realDone: { $each: realUsers.map((u) => u._id) }, realDiamonds: { $each: diamonds }, realCharm: { $each: charm }, realMomentCounts: { $each: momentCounts }, realWealth: { $each: wealth } } },
+  );
+  console.log(`Real accounts filled: ${realUsers.length}.`);
+}
+
 (async () => {
   try {
     await mongoose.connect(process.env.MongoDb_Connection_String, { serverSelectionTimeoutMS: 10000 });
     if (process.argv.includes("--reset")) await reset();
     else if (process.argv.includes("--extras")) await extras();
+    else if (process.argv.includes("--real")) await realAccounts();
     else await seed();
   } catch (error) {
     //partial inserts are still recorded so --reset can clean them up
     if (Object.keys(meta.ids).length) {
       const push = Object.fromEntries(Object.entries(meta.ids).map(([k, v]) => [`ids.${k}`, { $each: v }]));
       //--extras adds to the existing record; a failed first run writes a new one
-      const update = process.argv.includes("--extras") ? { $push: push } : { $set: { createdAt: new Date(), ...meta, failed: true } };
+      const update = process.argv.includes("--extras") || process.argv.includes("--real") ? { $push: push } : { $set: { createdAt: new Date(), ...meta, failed: true } };
       await mongoose.connection.db.collection("seed_meta").updateOne({ _id: META_ID }, update, { upsert: true }).catch(() => {});
     }
     console.error("Seeding failed:", error);

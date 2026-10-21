@@ -48,7 +48,9 @@ const loadVoices = () => {
     fs.mkdirSync(VOICE_DIR, { recursive: true });
     for (const c of manifest) {
       const target = path.join(VOICE_DIR, c.file);
-      if (!fs.existsSync(target)) fs.copyFileSync(path.join(VOICE_SOURCE, c.file), target);
+      const source = path.join(VOICE_SOURCE, c.file);
+      //copy new clips and ones that were regenerated since the last start
+      if (!fs.existsSync(target) || fs.statSync(target).size !== fs.statSync(source).size) fs.copyFileSync(source, target);
     }
     clips = { female: manifest.filter((c) => c.gender === "female"), male: manifest.filter((c) => c.gender === "male") };
   } catch (error) {
@@ -177,23 +179,38 @@ const talkOne = async (roomKey, s) => {
   const user = byId.get(String(seat.userId));
   const gender = user.gender === "female" ? "female" : "male";
   const persona = personaOf(user._id);
-  const options = clips[gender].filter((c) => c.persona === persona && !s.recentClips.includes(c.line + gender));
-  const clip = pick(options.length ? options : clips[gender].filter((c) => c.persona === persona));
+  const lines = clips[gender].filter((c) => c.persona === persona && (c.kind || "line") === "line");
+  const options = lines.filter((c) => !s.recentClips.includes(c.line + gender));
+  const clip = pick(options.length ? options : lines);
   if (!clip) return 0;
 
   s.lastSpeaker = String(user._id);
   s.recentClips.push(clip.line + gender);
   if (s.recentClips.length > 12) s.recentClips.shift();
+  speak(roomKey, user, seat, clip, "main");
+
+  //someone else reacts ("haan haan", "hahaha") over the end of the line or right after it, like a real group
+  const listenersOnMic = speakers.filter((other) => String(other.userId) !== String(user._id));
+  if (listenersOnMic.length && chance(0.5)) {
+    const other = pick(listenersOnMic);
+    const otherUser = byId.get(String(other.userId));
+    const otherGender = otherUser.gender === "female" ? "female" : "male";
+    const reaction = pick(clips[otherGender].filter((c) => c.kind === "react" && c.persona === personaOf(otherUser._id)));
+    if (reaction) setTimeout(() => speak(roomKey, otherUser, other, reaction, "react"), Math.round(clip.ms * (0.6 + Math.random() * 0.45)));
+  }
+  return clip.ms;
+};
+
+const speak = (roomKey, user, seat, clip, layer) =>
   io.in(svc.socketRoom(roomKey)).emit("voiceRoomDemoVoice", {
     userId: user._id,
     agoraUid: seat.agoraUid,
     seatIndex: seat.index,
     url: `storage/seed/voices/${clip.file}`,
     durationMs: clip.ms,
+    layer, //"main" line or a short "react" that may overlap it
     at: Date.now(),
   });
-  return clip.ms;
-};
 
 const loop = async () => {
   if (Date.now() - loadedAt > CACHE_MS) await loadCast();

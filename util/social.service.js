@@ -86,6 +86,31 @@ const supporters = async (userId) => {
   return rows.map((r) => byId.get(String(r._id)) && { ...byId.get(String(r._id)), coins: r.coins }).filter(Boolean);
 };
 
+//gifts received in voice rooms, grouped by gift (the profile "gift wall")
+const giftWall = async (userId, limit = 12) => {
+  const rows = await History.aggregate([
+    { $match: { type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, receiverUserId: oid(userId) } },
+    { $group: { _id: "$giftId", count: { $sum: "$giftCount" }, coin: { $first: "$giftCoin" }, image: { $first: "$giftImage" } } },
+    { $sort: { coin: -1, count: -1 } },
+    { $limit: limit },
+  ]);
+  return rows.map((r) => ({ giftId: r._id, image: r.image || "", coin: r.coin || 0, count: r.count || 0 }));
+};
+
+//unexpired Mall items the user owns, for the profile vehicle / headwear / frame rows
+const garage = async (userId) => {
+  const Inventory = require("../models/inventory.model");
+  const rows = await Inventory.find({ userId, expiresAt: { $gt: new Date() }, category: { $in: ["vehicle", "headwear", "frame"] } })
+    .populate("itemId", "name image animation")
+    .sort({ isEquipped: -1, createdAt: -1 })
+    .lean();
+  const out = { vehicle: [], headwear: [], frame: [] };
+  for (const r of rows) {
+    if (r.itemId) out[r.category].push({ _id: r.itemId._id, name: r.itemId.name, image: r.itemId.image, animation: r.itemId.animation || "", isEquipped: r.isEquipped, expiresAt: r.expiresAt });
+  }
+  return out;
+};
+
 /** Full profile for the royal profile screen. Viewing someone else's profile records a visit. */
 const profile = async ({ viewerId, userId }) => {
   if (!mongoose.Types.ObjectId.isValid(userId)) throw new SocialError("Invalid user.");
@@ -95,13 +120,15 @@ const profile = async ({ viewerId, userId }) => {
   const isSelf = String(viewerId) === String(userId);
   if (!isSelf) await ProfileVisit.updateOne({ profileUserId: userId, visitorId: viewerId }, { $set: { visitedAt: new Date() } }, { upsert: true });
 
-  const [stats, medals, top, family, cp, iFollow] = await Promise.all([
+  const [stats, medals, top, family, cp, iFollow, gifts, items] = await Promise.all([
     counts(userId),
     medalSvc.wornMedals(userId),
     supporters(userId),
     user.familyId ? Family.findOne({ _id: user.familyId, isDisbanded: false }).select("_id familyId name image memberCount").lean() : null,
     CpRelation.findOne({ status: "active", $or: [{ inviterId: userId }, { inviteeId: userId }] }).lean(),
     isSelf ? null : UserFollow.exists({ followerId: viewerId, followingId: userId }),
+    giftWall(userId),
+    garage(userId),
   ]);
 
   let cpPartner = null;
@@ -117,6 +144,8 @@ const profile = async ({ viewerId, userId }) => {
     supporters: top,
     family,
     cp: cp ? { _id: cp._id, points: cp.points, startedAt: cp.startedAt, partner: cpPartner } : null,
+    giftWall: gifts,
+    garage: items,
     isSelf,
     isFollowing: Boolean(iFollow),
   };
