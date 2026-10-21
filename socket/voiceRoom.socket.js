@@ -1,6 +1,6 @@
 const mongoose = require("mongoose");
 
-const admin = require("../util/privateKey");
+const firebaseAdmin = require("../util/privateKey"); //promise of the initialised firebase-admin
 const User = require("../models/user.model");
 const VoiceRoom = require("../models/voiceRoom.model");
 const VoiceRoomMember = require("../models/voiceRoomMember.model");
@@ -48,7 +48,7 @@ module.exports = (socket) => {
       const { roomId, idToken } = parse(data);
       if (!roomId || !idToken) return fail("roomId and idToken are required.");
 
-      const decoded = await admin.auth().verifyIdToken(idToken);
+      const decoded = await (await firebaseAdmin).auth().verifyIdToken(idToken);
       const user = await User.findOne({ firebaseUid: decoded.uid }).select("_id name image isBlock perks nobilityName svipLevel displayRoles equipped").lean();
       if (!user || user.isBlock) return fail("User is not allowed.");
 
