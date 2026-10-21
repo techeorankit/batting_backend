@@ -3,6 +3,7 @@
  * families, CP couples, announcements and BD applications, so every royal screen has content.
  *
  *   node scripts/seedRoyalDemo.js           insert (refuses to run twice)
+ *   node scripts/seedRoyalDemo.js --extras  then: coin history, lucky wheel, BD agencies, staff roles, audit log, complaints
  *   node scripts/seedRoyalDemo.js --reset   remove everything this script inserted and undo its changes
  *
  * People come from scripts/seedDemoData.js when that seed exists (they already have photos, chats and
@@ -251,6 +252,7 @@ async function reset() {
     }
     console.log(`  ~ ${String(record.touchedUsers.length).padStart(5)}  users restored`);
   }
+  if (record.agencyBd?.length) await db.collection("agencies").updateMany({ _id: { $in: record.agencyBd } }, { $set: { bdUserId: null } });
   if (record.medalImages?.length) await Medal.updateMany({ _id: { $in: record.medalImages } }, { $set: { image: "" } });
   if (record.tierImages?.length) await MembershipTier.updateMany({ _id: { $in: record.tierImages } }, { $set: { badgeImage: "" } });
   await db.collection("seed_meta").deleteOne({ _id: META_ID });
@@ -680,18 +682,136 @@ async function seed() {
   );
 }
 
+//---------------------------------------------------------------- extras (run once after seeding)
+//coin history for every royal action, lucky-wheel spins, BD-to-agency links, staff roles, audit log,
+//host complaints and reported moments; recorded in the same seed_meta so --reset removes them too
+async function extras() {
+  const db = mongoose.connection.db;
+  const record = await db.collection("seed_meta").findOne({ _id: META_ID });
+  if (!record) {
+    console.log("Run the seeder first.");
+    return;
+  }
+  if (record.extras) {
+    console.log("Extras are already seeded.");
+    return;
+  }
+  const GameSpin = require("../models/gameSpin.model");
+  const Role = require("../models/role.model");
+  const AuditLog = require("../models/auditLog.model");
+  const Agency = require("../models/agency.model");
+  const Report = require("../models/report.model");
+
+  const usedHistoryIds = new Set(await History.distinct("uniqueId"));
+  const historyId = () => {
+    let id;
+    do id = `HIS-${crypto.randomUUID().replace(/-/g, "").slice(0, 6)}`;
+    while (usedHistoryIds.has(id));
+    usedHistoryIds.add(id);
+    return id;
+  };
+  const ids = (name) => record.ids?.[name] || [];
+  const poolIds = [...(record.touchedUsers || []), ...ids("users")];
+  const pool = await User.find({ _id: { $in: poolIds } }).select("_id name gender diamonds").lean();
+  if (!pool.length) throw new Error("No seeded users found.");
+  const hist = (type, userId, userCoin, at, extra = {}) => ({ uniqueId: historyId(), type, userId, userCoin, date: dateStr(at), createdAt: at, ...extra });
+  const histories = [];
+
+  console.log("Coin history:");
+  for (const inv of await Inventory.find({ _id: { $in: ids("inventories") } }).populate("itemId", "price").lean()) {
+    if (!inv.itemId) continue;
+    histories.push(hist(HISTORY_TYPE.STORE_PURCHASE, inv.giftedBy || inv.userId, inv.itemId.price, inv.createdAt, { receiverUserId: inv.giftedBy ? inv.userId : undefined, adminCoin: inv.itemId.price }));
+  }
+  const memberships = await UserMembership.find({ _id: { $in: ids("usermemberships") } }).populate("tierId", "price dailyCoins").lean();
+  for (const m of memberships) {
+    if (!m.tierId) continue;
+    histories.push(hist(HISTORY_TYPE.MEMBERSHIP_PURCHASE, m.userId, m.tierId.price, m.startedAt, { adminCoin: m.tierId.price }));
+    if (m.type === "svip" && m.tierId.dailyCoins) {
+      for (let d = 0; d < rand(2, 6); d++) histories.push(hist(HISTORY_TYPE.SVIP_DAILY_COINS, m.userId, m.tierId.dailyCoins, daysAgo(d, d + 0.9)));
+    }
+  }
+  for (const f of await Family.find({ _id: { $in: ids("families") } }).lean()) histories.push(hist(HISTORY_TYPE.FAMILY_CREATE, f.ownerId, 0, f.createdAt));
+  for (const c of await CpRelation.find({ _id: { $in: ids("cprelations") } }).lean()) histories.push(hist(HISTORY_TYPE.CP_INVITE, c.inviterId, 0, c.createdAt));
+  for (const u of sample(pool, 20)) {
+    for (let i = rand(1, 3); i > 0; i--) {
+      const diamonds = pick([100, 200, 500, 1000, 2500]);
+      histories.push(hist(HISTORY_TYPE.DIAMOND_EXCHANGE, u._id, diamonds, daysAgo(0, 14)));
+    }
+  }
+
+  //lucky wheel: a few days of spins per person, matching history rows
+  const prizes = [10, 20, 50, 100, 200, 0, 500, 1000];
+  const spins = [];
+  for (const u of sample(pool, Math.min(40, pool.length))) {
+    for (let d = 0; d < rand(1, 5); d++) {
+      const at = daysAgo(d, d + 0.9);
+      const won = pick(prizes);
+      spins.push({ userId: u._id, day: at.toISOString().slice(0, 10), spins: 1, coinsWon: won, createdAt: at });
+      if (won) histories.push(hist(HISTORY_TYPE.LUCKY_WHEEL, u._id, won, at));
+    }
+  }
+  const uniqueSpins = [...new Map(spins.map((s) => [`${s.userId}:${s.day}`, s])).values()];
+  const existingSpins = new Set((await GameSpin.find({ userId: { $in: uniqueSpins.map((s) => s.userId) } }).select("userId day").lean()).map((s) => `${s.userId}:${s.day}`));
+  await insert(GameSpin, uniqueSpins.filter((s) => !existingSpins.has(`${s.userId}:${s.day}`)));
+  await insert(History, histories);
+
+  console.log("BD, staff and moderation:");
+  //BD role holders bring in agencies that have no BD yet
+  const bdIds = (await UserRole.find({ _id: { $in: ids("userroles") }, role: { $in: ["bd", "bd_leader"] } }).select("userId").lean()).map((r) => r.userId);
+  const agencies = await Agency.find({ bdUserId: null }).select("_id").limit(bdIds.length * 2).lean();
+  const agencyBd = [];
+  for (let i = 0; i < agencies.length && bdIds.length; i++) {
+    await Agency.updateOne({ _id: agencies[i]._id }, { $set: { bdUserId: bdIds[i % bdIds.length] } });
+    agencyBd.push(agencies[i]._id);
+  }
+  console.log(`  ~ ${String(agencyBd.length).padStart(5)}  agencies linked to a BD`);
+
+  const STAFF = [
+    ["Moderator", ["User", "Report", "Moment", "Voice Room", "Family"], ["List", "Update"]],
+    ["Finance", ["Withdrawal", "Plan", "Plan History", "Mall", "SVIP & Nobility"], ["List", "Create", "Update"]],
+    ["Support", ["User", "Host", "Host Request", "Report", "Announcement"], ["List", "Update"]],
+    ["BD Manager", ["BD", "Agency", "Host"], ["List", "Create", "Update"]],
+  ];
+  const takenRoles = new Set(await Role.distinct("name"));
+  await insert(Role, STAFF.filter(([name]) => !takenRoles.has(name)).map(([name, modules, actions]) => ({ name, permissions: modules.map((module) => ({ module, actions })), isActive: true, createdAt: daysAgo(10, 30) })));
+
+  const admin = await Admin.findOne().select("_id email").lean();
+  const grants = await UserRole.find({ _id: { $in: ids("userroles") } }).lean();
+  await insert(AuditLog, grants.map((g) => ({
+    actorType: "admin", actorId: admin?._id || null, actorEmail: admin?.email || "", action: "role.grant", targetType: "user", targetId: g.userId,
+    details: { role: g.role, expiresAt: g.expiresAt, note: g.note }, ip: "", createdAt: g.createdAt,
+  })));
+
+  const hostsList = await Host.find({ status: 2, isBlock: false }).select("_id").limit(30).lean();
+  const CATEGORIES = [["Abusive language", "Host was rude in a private call."], ["Fake profile", "Photos look different from the video."], ["Asked for money", "Asked me to pay outside the app."], ["Did not answer", "Accepted the call but stayed silent."]];
+  const evidence = (await Moment.find({ _id: { $in: ids("moments") }, "images.0": { $exists: true } }).select("images").limit(4).lean()).map((m) => m.images[0]);
+  if (hostsList.length) {
+    await insert(Report, CATEGORIES.map(([category, reason], i) => ({
+      reporterId: pick(pool)._id, reporterRole: "user", targetId: pick(hostsList)._id, targetRole: "host", reason, category,
+      evidenceImage: evidence[i] || "", status: i === 3 ? 2 : 1, proceedAt: i === 3 ? daysAgo(0, 1) : null, createdAt: daysAgo(0, 4),
+    })));
+  }
+  const reported = await Moment.find({ _id: { $in: ids("moments") } }).select("_id").limit(3).lean();
+  await Moment.updateMany({ _id: { $in: reported.map((m) => m._id) } }, { $set: { reportCount: 3 } });
+
+  const push = Object.fromEntries(Object.entries(meta.ids).map(([k, v]) => [`ids.${k}`, { $each: v }]));
+  await db.collection("seed_meta").updateOne({ _id: META_ID }, { $push: { ...push, agencyBd: { $each: agencyBd } }, $set: { extras: true } });
+  console.log("Extras done.");
+}
+
 (async () => {
   try {
     await mongoose.connect(process.env.MongoDb_Connection_String, { serverSelectionTimeoutMS: 10000 });
     if (process.argv.includes("--reset")) await reset();
+    else if (process.argv.includes("--extras")) await extras();
     else await seed();
   } catch (error) {
     //partial inserts are still recorded so --reset can clean them up
     if (Object.keys(meta.ids).length) {
-      await mongoose.connection.db
-        .collection("seed_meta")
-        .updateOne({ _id: META_ID }, { $set: { createdAt: new Date(), ...meta, failed: true } }, { upsert: true })
-        .catch(() => {});
+      const push = Object.fromEntries(Object.entries(meta.ids).map(([k, v]) => [`ids.${k}`, { $each: v }]));
+      //--extras adds to the existing record; a failed first run writes a new one
+      const update = process.argv.includes("--extras") ? { $push: push } : { $set: { createdAt: new Date(), ...meta, failed: true } };
+      await mongoose.connection.db.collection("seed_meta").updateOne({ _id: META_ID }, update, { upsert: true }).catch(() => {});
     }
     console.error("Seeding failed:", error);
     process.exitCode = 1;
