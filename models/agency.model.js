@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 
 const agencySchema = new mongoose.Schema(
   {
+    bdUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, //BD who brought this agency
     uid: { type: String, default: "" },
     agencyCode: { type: String, unique: true, default: "" },
     name: { type: String, default: "" },

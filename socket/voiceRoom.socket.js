@@ -1,0 +1,300 @@
+const mongoose = require("mongoose");
+
+const admin = require("../util/privateKey");
+const User = require("../models/user.model");
+const VoiceRoom = require("../models/voiceRoom.model");
+const VoiceRoomMember = require("../models/voiceRoomMember.model");
+const svc = require("../util/voiceRoom.service");
+const { VOICE_ROOM_ROLE } = require("../types/constant");
+
+const parse = (data) => {
+  if (data && typeof data === "object") return data;
+  try {
+    return JSON.parse(data || "{}");
+  } catch (_) {
+    return {};
+  }
+};
+
+const MESSAGE_INTERVAL_MS = 700;
+
+const hasPerk = async (userId, perk) => Boolean(await User.exists({ _id: userId, perks: perk }));
+
+//what other people see of a user in room events (entry effect, vehicle, nameplate, bubble)
+const publicLook = (u) => ({
+  _id: u._id,
+  name: u.name,
+  image: u.image,
+  perks: u.perks || [],
+  nobilityName: u.nobilityName || "",
+  svipLevel: u.svipLevel || 0,
+  displayRoles: u.displayRoles || [],
+  entry: u.equipped?.entry?.image ? u.equipped.entry : null,
+  vehicle: u.equipped?.vehicle?.image ? u.equipped.vehicle : null,
+  bubble: u.equipped?.bubble?.image ? u.equipped.bubble : null,
+});
+
+//Voice party room events. Identity comes from a verified Firebase ID token sent in voiceRoomJoin,
+//never from ids the client puts in later payloads.
+module.exports = (socket) => {
+  const fail = (message) => socket.emit("voiceRoomError", { message });
+
+  const context = async () => {
+    const ctx = socket.data.voice;
+    if (!ctx) return null;
+    const room = await VoiceRoom.findById(ctx.roomObjectId);
+    if (!room || !room.isActive || room.isSuspended) return null;
+    return { ...ctx, room, role: svc.roleOf(room, ctx.userId) };
+  };
+
+  const requireContext = async () => {
+    const ctx = await context();
+    if (!ctx) fail("You are not in an active voice room.");
+    return ctx;
+  };
+
+  const memberSocketId = async (roomObjectId, userId) => (await VoiceRoomMember.findOne({ roomId: roomObjectId, userId }).select("socketId").lean())?.socketId;
+
+  socket.on("voiceRoomJoin", async (data) => {
+    try {
+      const { roomId, idToken } = parse(data);
+      if (!roomId || !idToken) return fail("roomId and idToken are required.");
+
+      const decoded = await admin.auth().verifyIdToken(idToken);
+      const user = await User.findOne({ firebaseUid: decoded.uid }).select("_id name image isBlock perks nobilityName svipLevel displayRoles equipped").lean();
+      if (!user || user.isBlock) return fail("User is not allowed.");
+
+      const room = await svc.findRoom(roomId);
+      if (!room || !room.isActive || room.isSuspended) return fail("This room is not available.");
+
+      //presence row is created by the REST join (password and ban checks live there)
+      const member = await VoiceRoomMember.findOneAndUpdate({ roomId: room._id, userId: user._id }, { $set: { socketId: socket.id } }, { new: true }).lean();
+      if (!member) return fail("Join the room first.");
+
+      if (socket.data.voice && String(socket.data.voice.roomObjectId) !== String(room._id)) {
+        socket.leave(svc.socketRoom(socket.data.voice.roomObjectId));
+        socket.leave(svc.moderatorSocketRoom(socket.data.voice.roomObjectId));
+      }
+
+      socket.data.voice = { userId: String(user._id), roomObjectId: String(room._id), agoraUid: member.agoraUid, name: user.name, image: user.image, look: publicLook(user) };
+      socket.join(svc.socketRoom(room._id));
+      if (svc.isModerator(room, user._id)) socket.join(svc.moderatorSocketRoom(room._id));
+
+      const state = await svc.broadcastState(room._id);
+      socket.emit("voiceRoomState", state);
+      if (room.welcomeMessage) socket.emit("voiceRoomMessage", { type: "system", text: room.welcomeMessage, at: Date.now() });
+      socket.to(svc.socketRoom(room._id)).emit("voiceRoomMessage", { type: "join", user: publicLook(user), at: Date.now() });
+      //entry effect / vehicle / nobility arrival is shown to everyone, including the user who joined
+      const look = publicLook(user);
+      if (look.entry || look.vehicle || look.perks.includes("entry_effect") || look.nobilityName) io.in(svc.socketRoom(room._id)).emit("voiceRoomEntry", { user: look, at: Date.now() });
+    } catch (error) {
+      console.error("voiceRoomJoin", error?.message);
+      fail("Could not join the room.");
+    }
+  });
+
+  socket.on("voiceRoomLeave", async () => {
+    const ctx = socket.data.voice;
+    if (!ctx) return;
+    socket.data.voice = null;
+    socket.leave(svc.socketRoom(ctx.roomObjectId));
+    socket.leave(svc.moderatorSocketRoom(ctx.roomObjectId));
+    await svc.leaveRoom(ctx.roomObjectId, ctx.userId).catch((e) => console.error("voiceRoomLeave", e?.message));
+  });
+
+  socket.on("voiceSeatTake", async (data) => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      const seatIndex = Number(parse(data).seatIndex);
+      const seat = ctx.room.seats.find((s) => s.index === seatIndex);
+      if (!seat) return fail("Invalid seat.");
+      if (seat.isLocked && ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("This seat is locked.");
+
+      //owner/admin may sit on a locked seat; unlock it for them first
+      if (seat.isLocked) await VoiceRoom.updateOne({ _id: ctx.room._id, "seats.index": seatIndex }, { $set: { "seats.$.isLocked": false } });
+
+      const ok = await svc.takeSeat(ctx.room._id, ctx.userId, ctx.agoraUid, seatIndex);
+      if (!ok) return fail("This seat is already taken.");
+
+      socket.emit("voicePublisherToken", { token: svc.buildRtcToken(ctx.room.channel, ctx.agoraUid, true), seatIndex });
+      await svc.broadcastState(ctx.room._id);
+    } catch (error) {
+      console.error("voiceSeatTake", error?.message);
+      fail("Could not take the seat.");
+    }
+  });
+
+  socket.on("voiceSeatLeave", async () => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      await svc.clearUserSeat(ctx.room._id, ctx.userId);
+      await svc.broadcastState(ctx.room._id);
+    } catch (error) {
+      console.error("voiceSeatLeave", error?.message);
+    }
+  });
+
+  socket.on("voiceSelfMute", async (data) => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      const muted = Boolean(parse(data).muted);
+      await VoiceRoom.updateOne(
+        { _id: ctx.room._id },
+        { $set: { "seats.$[s].isSelfMuted": muted } },
+        { arrayFilters: [{ "s.userId": new mongoose.Types.ObjectId(ctx.userId) }] },
+      );
+      await svc.broadcastState(ctx.room._id);
+    } catch (error) {
+      console.error("voiceSelfMute", error?.message);
+    }
+  });
+
+  //owner/admin seat controls: lock, unlock, moderation mute, remove from seat
+  socket.on("voiceSeatControl", async (data) => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      if (ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Only the owner or admins can manage seats.");
+
+      const { seatIndex, action } = parse(data);
+      const seat = ctx.room.seats.find((s) => s.index === Number(seatIndex));
+      if (!seat) return fail("Invalid seat.");
+
+      //admins cannot act on the owner or other admins
+      if (seat.userId && ctx.role === VOICE_ROOM_ROLE.ADMIN && svc.roleOf(ctx.room, seat.userId) !== VOICE_ROOM_ROLE.MEMBER) {
+        return fail("You cannot manage this user.");
+      }
+      //anti-ban privilege: room admins cannot mute or move this user (the owner still can)
+      if (seat.userId && ctx.role === VOICE_ROOM_ROLE.ADMIN && ["mute", "remove", "lock"].includes(action) && (await hasPerk(seat.userId, "anti_ban"))) {
+        return fail("This user has the Anti-ban privilege.");
+      }
+
+      const set = {};
+      if (action === "lock") Object.assign(set, { "seats.$.isLocked": true, "seats.$.userId": null, "seats.$.agoraUid": 0 });
+      else if (action === "unlock") set["seats.$.isLocked"] = false;
+      else if (action === "mute") set["seats.$.isMuted"] = true;
+      else if (action === "unmute") set["seats.$.isMuted"] = false;
+      else if (action === "remove") Object.assign(set, { "seats.$.userId": null, "seats.$.agoraUid": 0, "seats.$.isMuted": false });
+      else return fail("Unknown seat action.");
+
+      await VoiceRoom.updateOne({ _id: ctx.room._id, "seats.index": seat.index }, { $set: set });
+
+      if (seat.userId && ["lock", "remove", "mute"].includes(action)) {
+        const targetSocket = await memberSocketId(ctx.room._id, seat.userId);
+        if (targetSocket) io.to(targetSocket).emit("voiceSeatModerated", { action, seatIndex: seat.index });
+      }
+      await svc.broadcastState(ctx.room._id);
+    } catch (error) {
+      console.error("voiceSeatControl", error?.message);
+      fail("Seat action failed.");
+    }
+  });
+
+  socket.on("voiceMicRequest", async () => {
+    const ctx = await requireContext();
+    if (!ctx) return;
+    io.in(svc.moderatorSocketRoom(ctx.room._id)).emit("voiceMicRequested", { user: { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: Date.now() });
+    socket.emit("voiceRoomMessage", { type: "system", text: "Your request to speak was sent.", at: Date.now() });
+  });
+
+  socket.on("voiceMicApprove", async (data) => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      if (ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Only the owner or admins can approve.");
+
+      const { userId, approve } = parse(data);
+      if (!mongoose.Types.ObjectId.isValid(userId)) return fail("Invalid user.");
+      const member = await VoiceRoomMember.findOne({ roomId: ctx.room._id, userId }).lean();
+      if (!member) return fail("The user left the room.");
+
+      if (!approve) {
+        if (member.socketId) io.to(member.socketId).emit("voiceMicRejected", {});
+        return;
+      }
+
+      const seatIndex = svc.firstFreeSeat(ctx.room);
+      if (seatIndex === undefined) return fail("No free seat.");
+      const ok = await svc.takeSeat(ctx.room._id, userId, member.agoraUid, seatIndex);
+      if (!ok) return fail("Seat was taken, try again.");
+
+      if (member.socketId) io.to(member.socketId).emit("voicePublisherToken", { token: svc.buildRtcToken(ctx.room.channel, member.agoraUid, true), seatIndex });
+      await svc.broadcastState(ctx.room._id);
+    } catch (error) {
+      console.error("voiceMicApprove", error?.message);
+      fail("Could not approve.");
+    }
+  });
+
+  socket.on("voiceKick", async (data) => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      const { userId, ban } = parse(data);
+      if (!mongoose.Types.ObjectId.isValid(userId)) return fail("Invalid user.");
+      if (ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Only the owner or admins can remove users.");
+      if (svc.roleOf(ctx.room, userId) === VOICE_ROOM_ROLE.OWNER) return fail("The owner cannot be removed.");
+      if (ctx.role === VOICE_ROOM_ROLE.ADMIN && svc.roleOf(ctx.room, userId) === VOICE_ROOM_ROLE.ADMIN) return fail("Admins cannot remove admins.");
+      if (ctx.role === VOICE_ROOM_ROLE.ADMIN && (await hasPerk(userId, "anti_ban"))) return fail("This user has the Anti-ban privilege.");
+      if (ban && (await hasPerk(userId, "anti_blacklist"))) return fail("This user has the Anti-blacklist privilege and cannot be banned.");
+
+      const targetSocket = await memberSocketId(ctx.room._id, userId);
+      if (ban) await VoiceRoom.updateOne({ _id: ctx.room._id }, { $addToSet: { bannedUserIds: userId } });
+      await svc.leaveRoom(ctx.room._id, userId);
+
+      if (targetSocket) {
+        io.to(targetSocket).emit("voiceRoomKicked", { roomId: String(ctx.room._id), banned: Boolean(ban) });
+        io.in(targetSocket).socketsLeave([svc.socketRoom(ctx.room._id), svc.moderatorSocketRoom(ctx.room._id)]);
+      }
+    } catch (error) {
+      console.error("voiceKick", error?.message);
+      fail("Could not remove the user.");
+    }
+  });
+
+  socket.on("voiceMessage", async (data) => {
+    const ctx = socket.data.voice;
+    if (!ctx) return;
+    const now = Date.now();
+    if (socket.data.voiceLastMessageAt && now - socket.data.voiceLastMessageAt < MESSAGE_INTERVAL_MS) return;
+    socket.data.voiceLastMessageAt = now;
+
+    const text = String(parse(data).text || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 300);
+    if (!text) return;
+    io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomMessage", { type: "text", text, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: now });
+  });
+
+  socket.on("voiceGift", async (data) => {
+    const ctx = await requireContext();
+    if (!ctx) return;
+    const { receiverId, giftId, giftCount, requestId } = parse(data);
+    try {
+      const result = await svc.sendGift({ room: ctx.room, senderId: ctx.userId, receiverId, giftId, giftCount, requestId });
+      if (result.duplicate) return socket.emit("voiceGiftAck", { requestId, duplicate: true });
+
+      socket.emit("voiceGiftAck", { requestId, coin: result.senderCoin });
+      io.in(svc.socketRoom(ctx.room._id)).emit("voiceRoomGift", {
+        sender: { _id: ctx.userId, name: ctx.name, image: ctx.image },
+        receiver: { _id: result.receiver._id, name: result.receiver.name, image: result.receiver.image },
+        gift: result.gift,
+        giftCount: result.count,
+        totalCoin: result.totalCoin,
+        at: Date.now(),
+      });
+    } catch (error) {
+      if (error instanceof svc.VoiceGiftError) return socket.emit("voiceGiftAck", { requestId, error: error.message });
+      console.error("voiceGift", error?.message);
+      socket.emit("voiceGiftAck", { requestId, error: "Gift failed, please try again." });
+    }
+  });
+
+  socket.on("disconnect", async () => {
+    const ctx = socket.data.voice;
+    if (!ctx) return;
+    //only removes presence held by this socket; a fast reconnect re-binds with voiceRoomJoin
+    await svc.leaveRoom(ctx.roomObjectId, ctx.userId, socket.id).catch((e) => console.error("voice disconnect", e?.message));
+  });
+};

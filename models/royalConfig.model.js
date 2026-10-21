@@ -1,0 +1,48 @@
+const mongoose = require("mongoose");
+
+//Single document with the economy / contact / game settings of the royal features (edited in the admin panel)
+const prizeSchema = new mongoose.Schema({ label: { type: String, default: "" }, coins: { type: Number, min: 0, default: 0 }, weight: { type: Number, min: 0, default: 1 } }, { _id: false });
+
+const royalConfigSchema = new mongoose.Schema(
+  {
+    key: { type: String, unique: true, default: "main" },
+
+    //Exchange: non-host users receive diamonds for voice-room gifts and can swap them for coins
+    giftDiamondPercent: { type: Number, min: 0, max: 100, default: 30 }, //% of the gift value credited as diamonds
+    coinsPerDiamond: { type: Number, min: 0, default: 1 },
+    minExchangeDiamonds: { type: Number, min: 1, default: 100 },
+
+    familyCreateCoins: { type: Number, min: 0, default: 0 },
+    cpInviteCoins: { type: Number, min: 0, default: 0 },
+
+    //Owner contact screen
+    ownerWhatsapp: { type: String, trim: true, default: "" }, //digits with country code, e.g. 916372495258
+    ownerEmail: { type: String, trim: true, default: "" },
+    ownerTelegram: { type: String, trim: true, default: "" },
+    ownerNote: { type: String, trim: true, default: "" },
+
+    //BD centre
+    bdCommissionPercent: { type: Number, min: 0, max: 100, default: 0 }, //shown to BDs; payouts are settled by the admin
+    bdApplyNote: { type: String, trim: true, default: "" },
+
+    //Lucky wheel (free daily spins; no coins are staked)
+    wheelEnabled: { type: Boolean, default: true },
+    wheelDailySpins: { type: Number, min: 0, max: 20, default: 1 },
+    wheelPrizes: {
+      type: [prizeSchema],
+      default: [
+        { label: "10", coins: 10, weight: 30 },
+        { label: "20", coins: 20, weight: 25 },
+        { label: "50", coins: 50, weight: 18 },
+        { label: "100", coins: 100, weight: 10 },
+        { label: "200", coins: 200, weight: 6 },
+        { label: "500", coins: 500, weight: 2 },
+        { label: "Try again", coins: 0, weight: 8 },
+        { label: "1000", coins: 1000, weight: 1 },
+      ],
+    },
+  },
+  { timestamps: true, versionKey: false },
+);
+
+module.exports = mongoose.model("RoyalConfig", royalConfigSchema);

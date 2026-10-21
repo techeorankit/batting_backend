@@ -1,0 +1,89 @@
+//express
+const express = require("express");
+const route = express.Router();
+
+//checkAccessWithSecretKey
+const checkAccessWithSecretKey = require("../../checkAccess");
+
+//controller
+const C = require("../../controllers/client/royal.controller");
+
+//validate user's access token
+const validateUserToken = require("../../middleware/validateUserToken.middleware");
+
+//image uploads (moments, family avatar)
+const { safeUpload, handleUpload } = require("../../util/safeUpload");
+const images = handleUpload(safeUpload({ maxMb: 8 }).array("images", 9));
+const singleImage = handleUpload(safeUpload({ maxMb: 5 }).single("image"));
+
+const guard = [checkAccessWithSecretKey(), validateUserToken];
+
+//Mall / Bag
+route.get("/store/items", ...guard, C.storeItems);
+route.post("/store/purchase", ...guard, C.storePurchase);
+route.get("/store/bag", ...guard, C.storeBag);
+route.post("/store/equip", ...guard, C.storeEquip);
+
+//SVIP / Nobility
+route.get("/membership/tiers", ...guard, C.membershipTiers);
+route.get("/membership/mine", ...guard, C.membershipMine);
+route.post("/membership/purchase", ...guard, C.membershipPurchase);
+route.post("/membership/claimDaily", ...guard, C.membershipClaimDaily);
+
+//Medals
+route.get("/medal/mine", ...guard, C.medalMine);
+route.post("/medal/wear", ...guard, C.medalWear);
+
+//Profile / follow / friends / visitors
+route.get("/social/profile", ...guard, C.socialProfile);
+route.get("/social/stats", ...guard, C.socialStats);
+route.post("/social/follow", ...guard, C.socialFollow);
+route.get("/social/list", ...guard, C.socialList);
+route.get("/social/find", ...guard, C.socialFind);
+route.get("/social/roleUsers", ...guard, C.socialRoleUsers);
+
+//Moments
+route.get("/moment/feed", ...guard, C.momentFeed);
+route.post("/moment/create", ...guard, images, C.momentCreate);
+route.post("/moment/like", ...guard, C.momentLike);
+route.post("/moment/comment", ...guard, C.momentComment);
+route.get("/moment/comments", ...guard, C.momentComments);
+route.delete("/moment/delete", ...guard, C.momentDelete);
+route.post("/moment/report", ...guard, C.momentReport);
+
+//Family
+route.get("/family/list", ...guard, C.familyList);
+route.get("/family/detail", ...guard, C.familyDetail);
+route.get("/family/mine", ...guard, C.familyMine);
+route.post("/family/create", ...guard, singleImage, C.familyCreate);
+route.post("/family/apply", ...guard, C.familyApply);
+route.get("/family/applications", ...guard, C.familyApplications);
+route.post("/family/decide", ...guard, C.familyDecide);
+route.post("/family/leave", ...guard, C.familyLeave);
+route.post("/family/kick", ...guard, C.familyKick);
+route.post("/family/setAdmin", ...guard, C.familySetAdmin);
+route.patch("/family/update", ...guard, singleImage, C.familyUpdate);
+
+//Official notices
+route.get("/announcements", ...guard, C.announcements);
+
+//Exchange, lucky wheel, BD centre, host complaint, owner contact
+route.get("/exchange/info", ...guard, C.exchangeInfo);
+route.post("/exchange", ...guard, C.exchange);
+route.get("/game/wheel", ...guard, C.wheelInfo);
+route.post("/game/wheel/spin", ...guard, C.wheelSpin);
+route.get("/bd/centre", ...guard, C.bdCentre);
+route.post("/bd/apply", ...guard, C.bdApply);
+route.get("/complaint/categories", ...guard, C.complaintCategories);
+route.post("/complaint", ...guard, singleImage, C.complaintFile);
+route.get("/complaint/mine", ...guard, C.complaintMine);
+route.get("/contact", ...guard, C.ownerContact);
+
+//CP
+route.get("/cp/mine", ...guard, C.cpMine);
+route.post("/cp/invite", ...guard, C.cpInvite);
+route.post("/cp/respond", ...guard, C.cpRespond);
+route.post("/cp/end", ...guard, C.cpEnd);
+route.get("/cp/ranking", ...guard, C.cpRanking);
+
+module.exports = route;

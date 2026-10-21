@@ -8,6 +8,7 @@ const checkAccessWithSecretKey = require("../../checkAccess");
 const reportController = require("../../controllers/client/report.controller");
 
 // Submit report
-route.post("/submitReport", checkAccessWithSecretKey(), reportController.submitReport);
+//signed-in users only; the controller checks the reporter is the caller (or the caller's host account)
+route.post("/submitReport", checkAccessWithSecretKey(), require("../../middleware/validateUserToken.middleware"), reportController.submitReport);
 
 module.exports = route;

@@ -68,6 +68,17 @@ async function startServer() {
 
   require("./socket");
 
+  //hourly: remove expired display roles (badges / frames)
+  const cron = require("node-cron");
+  const { expireRoles } = require("./util/role.service");
+  cron.schedule("0 * * * *", () => expireRoles().catch((error) => console.error("expireRoles failed:", error?.message)));
+  const { expireEquipped } = require("./util/store.service");
+  const { expireAll: expireMemberships } = require("./util/membership.service");
+  cron.schedule("5 * * * *", () => Promise.all([expireEquipped(), expireMemberships()]).catch((error) => console.error("expiry jobs failed:", error?.message)));
+
+  //first start: default nobility/SVIP plans and medals (all editable in the admin panel)
+  require("./util/royalDefaults")().catch((error) => console.error("royal defaults failed:", error?.message));
+
   app.use("/storage", express.static(path.join(__dirname, "storage")));
 
   db.on("error", () => {

@@ -14,6 +14,16 @@ const MODULES = {
   REPORT: "Report",
   REPORT_REASON: "Report Reason",
   APP_LANGUAGES: "App Languages",
+  VOICE_ROOM: "Voice Room",
+  USER_ROLE: "User Role",
+  MALL: "Mall",
+  MEMBERSHIP: "SVIP & Nobility",
+  MEDAL: "Medal",
+  MOMENT: "Moment",
+  FAMILY: "Family",
+  ANNOUNCEMENT: "Announcement",
+  ROYAL_SETTINGS: "Royal Settings",
+  BD: "BD",
 };
 
 /**

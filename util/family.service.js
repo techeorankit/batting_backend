@@ -1,0 +1,202 @@
+const crypto = require("crypto");
+const mongoose = require("mongoose");
+
+const Family = require("../models/family.model");
+const FamilyMember = require("../models/familyMember.model");
+const FamilyApplication = require("../models/familyApplication.model");
+const User = require("../models/user.model");
+const coin = require("./coin.service");
+const { HISTORY_TYPE } = require("../types/constant");
+
+const { notify } = require("./push.service");
+
+class FamilyError extends Error {}
+const nameOf = async (userId) => (await User.findById(userId).select("name").lean())?.name || "Someone";
+
+
+const MEMBER_FIELDS = "_id name image uniqueId displayRoles wealth charm";
+
+const { getConfig } = require("./royalConfig");
+
+const createCost = async () => Math.max(0, Number((await getConfig()).familyCreateCoins || 0));
+
+const newFamilyId = async () => {
+  for (let i = 0; i < 20; i++) {
+    const id = String(crypto.randomInt(100000, 999999));
+    if (!(await Family.exists({ familyId: id }))) return id;
+  }
+  throw new Error("Could not generate a family id");
+};
+
+const membershipOf = (userId) => FamilyMember.findOne({ userId }).lean();
+
+const create = async ({ userId, name, announcement, image, requestId }) => {
+  const clean = String(name || "").trim().slice(0, 30);
+  if (clean.length < 2) throw new FamilyError("Family name must have at least 2 characters.");
+  if (await membershipOf(userId)) throw new FamilyError("Leave your current family first.");
+
+  const cost = await createCost();
+  if (cost > 0) {
+    try {
+      const paid = await coin.spend({ userId, amount: cost, requestId, type: HISTORY_TYPE.FAMILY_CREATE });
+      if (paid.duplicate) throw new FamilyError("This request was already processed.");
+    } catch (error) {
+      if (error instanceof coin.CoinError) throw new FamilyError(error.message);
+      throw error;
+    }
+  }
+
+  const family = await Family.create({ familyId: await newFamilyId(), name: clean, announcement: String(announcement || "").trim().slice(0, 300), image: image || "", ownerId: userId });
+  try {
+    await FamilyMember.create({ familyId: family._id, userId, role: "owner" });
+  } catch (error) {
+    await Family.deleteOne({ _id: family._id }); //raced with another join
+    throw new FamilyError("Leave your current family first.");
+  }
+  await User.updateOne({ _id: userId }, { $set: { familyId: family._id } });
+  return family;
+};
+
+//tab=recommend (most members) | new | rank (contribution)
+const list = async ({ tab = "recommend", search = "", start = 1, limit = 20 }) => {
+  const filter = { isDisbanded: false };
+  const q = String(search || "").trim().slice(0, 30);
+  if (q) filter.$or = [{ name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } }, { familyId: q }];
+  const sort = tab === "new" ? { createdAt: -1 } : tab === "rank" ? { contribution: -1 } : { memberCount: -1, contribution: -1 };
+  const rows = await Family.find(filter).sort(sort).skip((start - 1) * limit).limit(limit).populate("ownerId", "_id name image uniqueId").lean();
+  return rows.map(({ ownerId, ...f }) => ({ ...f, owner: ownerId }));
+};
+
+const detail = async ({ familyId, viewerId }) => {
+  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid family.");
+  const family = await Family.findOne({ _id: familyId, isDisbanded: false }).populate("ownerId", "_id name image uniqueId").lean();
+  if (!family) throw new FamilyError("Family not found.");
+  const [members, me, pending] = await Promise.all([
+    FamilyMember.find({ familyId }).sort({ role: 1, createdAt: 1 }).populate("userId", MEMBER_FIELDS).lean(),
+    FamilyMember.findOne({ familyId, userId: viewerId }).lean(),
+    FamilyApplication.exists({ familyId, userId: viewerId, status: "pending" }),
+  ]);
+  const { ownerId, ...rest } = family;
+  return {
+    family: { ...rest, owner: ownerId },
+    members: members.filter((m) => m.userId).map((m) => ({ user: m.userId, role: m.role, joinedAt: m.createdAt })),
+    myRole: me?.role || null,
+    hasPendingApplication: Boolean(pending),
+  };
+};
+
+const apply = async ({ userId, familyId }) => {
+  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid family.");
+  if (await membershipOf(userId)) throw new FamilyError("Leave your current family first.");
+  const family = await Family.findOne({ _id: familyId, isDisbanded: false }).lean();
+  if (!family) throw new FamilyError("Family not found.");
+  if (family.memberCount >= family.maxMembers) throw new FamilyError("This family is full.");
+  const existing = await FamilyApplication.findOne({ familyId, userId, status: "pending" }).lean();
+  if (existing) return existing;
+  const app = await FamilyApplication.create({ familyId, userId });
+  notify(family.ownerId, { title: "👑 New family application", body: `${await nameOf(userId)} wants to join ${family.name}`, type: "FAMILY", extra: { familyId: String(family._id) } });
+  return app;
+};
+
+const requireManager = async (userId, familyId) => {
+  const m = await FamilyMember.findOne({ userId, familyId }).lean();
+  if (!m || m.role === "member") throw new FamilyError("Only the family owner or admins can do this.");
+  return m;
+};
+
+const applications = async ({ userId, familyId }) => {
+  await requireManager(userId, familyId);
+  const rows = await FamilyApplication.find({ familyId, status: "pending" }).sort({ createdAt: -1 }).populate("userId", MEMBER_FIELDS).lean();
+  return rows.filter((r) => r.userId).map(({ userId: user, ...a }) => ({ ...a, user }));
+};
+
+const decide = async ({ userId, applicationId, accept }) => {
+  if (!mongoose.Types.ObjectId.isValid(applicationId)) throw new FamilyError("Invalid application.");
+  const app = await FamilyApplication.findOne({ _id: applicationId, status: "pending" }).lean();
+  if (!app) throw new FamilyError("Application not found.");
+  await requireManager(userId, app.familyId);
+
+  if (!accept) {
+    await FamilyApplication.updateOne({ _id: app._id }, { $set: { status: "rejected", decidedBy: userId } });
+    notify(app.userId, { title: "Family application", body: "Your family application was declined.", type: "FAMILY", extra: { familyId: String(app.familyId) } });
+    return { accepted: false };
+  }
+
+  //seat is reserved atomically so the family never goes over maxMembers
+  const fam = await Family.findOneAndUpdate({ _id: app.familyId, isDisbanded: false, $expr: { $lt: ["$memberCount", "$maxMembers"] } }, { $inc: { memberCount: 1 } }, { new: true }).lean();
+  if (!fam) throw new FamilyError("This family is full.");
+  try {
+    await FamilyMember.create({ familyId: app.familyId, userId: app.userId, role: "member" });
+  } catch (error) {
+    await Family.updateOne({ _id: app.familyId }, { $inc: { memberCount: -1 } });
+    await FamilyApplication.updateOne({ _id: app._id }, { $set: { status: "rejected", decidedBy: userId } });
+    throw new FamilyError("This user already joined another family.");
+  }
+  await Promise.all([
+    FamilyApplication.updateOne({ _id: app._id }, { $set: { status: "accepted", decidedBy: userId } }),
+    FamilyApplication.updateMany({ userId: app.userId, status: "pending", _id: { $ne: app._id } }, { $set: { status: "rejected" } }),
+    User.updateOne({ _id: app.userId }, { $set: { familyId: app.familyId } }),
+  ]);
+  notify(app.userId, { title: "🎉 Welcome to the family!", body: `You joined ${fam.name}.`, type: "FAMILY", extra: { familyId: String(app.familyId) } });
+  return { accepted: true };
+};
+
+const removeMember = async (familyId, memberUserId) => {
+  const removed = await FamilyMember.deleteOne({ familyId, userId: memberUserId });
+  if (removed.deletedCount === 1) {
+    await Promise.all([Family.updateOne({ _id: familyId }, { $inc: { memberCount: -1 } }), User.updateOne({ _id: memberUserId }, { $set: { familyId: null } })]);
+  }
+  return removed.deletedCount === 1;
+};
+
+//owner leaving disbands the family
+const leave = async ({ userId }) => {
+  const me = await membershipOf(userId);
+  if (!me) throw new FamilyError("You are not in a family.");
+  if (me.role === "owner") {
+    const memberIds = await FamilyMember.find({ familyId: me.familyId }).distinct("userId");
+    await Promise.all([
+      FamilyMember.deleteMany({ familyId: me.familyId }),
+      Family.updateOne({ _id: me.familyId }, { $set: { isDisbanded: true, memberCount: 0 } }),
+      User.updateMany({ _id: { $in: memberIds } }, { $set: { familyId: null } }),
+      FamilyApplication.updateMany({ familyId: me.familyId, status: "pending" }, { $set: { status: "rejected" } }),
+    ]);
+    return { disbanded: true };
+  }
+  await removeMember(me.familyId, userId);
+  return { disbanded: false };
+};
+
+const kick = async ({ userId, memberUserId }) => {
+  const me = await membershipOf(userId);
+  if (!me || me.role === "member") throw new FamilyError("Only the family owner or admins can do this.");
+  const target = await FamilyMember.findOne({ familyId: me.familyId, userId: memberUserId }).lean();
+  if (!target) throw new FamilyError("Member not found.");
+  if (target.role === "owner" || (me.role === "admin" && target.role === "admin")) throw new FamilyError("You cannot remove this member.");
+  await removeMember(me.familyId, memberUserId);
+};
+
+const setAdmin = async ({ userId, memberUserId, isAdmin }) => {
+  const me = await membershipOf(userId);
+  if (!me || me.role !== "owner") throw new FamilyError("Only the owner can manage admins.");
+  const res = await FamilyMember.updateOne({ familyId: me.familyId, userId: memberUserId, role: { $ne: "owner" } }, { $set: { role: isAdmin ? "admin" : "member" } });
+  if (res.matchedCount === 0) throw new FamilyError("Member not found.");
+};
+
+const update = async ({ userId, name, announcement, image }) => {
+  const me = await membershipOf(userId);
+  if (!me || me.role === "member") throw new FamilyError("Only the family owner or admins can do this.");
+  const set = {};
+  if (name !== undefined && String(name).trim().length >= 2) set.name = String(name).trim().slice(0, 30);
+  if (announcement !== undefined) set.announcement = String(announcement).trim().slice(0, 300);
+  if (image) set.image = image;
+  await Family.updateOne({ _id: me.familyId }, { $set: set });
+};
+
+//voice-room gifts sent by members raise the family's ranking
+const addContribution = async (userId, coins) => {
+  const me = await membershipOf(userId);
+  if (me && coins > 0) await Family.updateOne({ _id: me.familyId }, { $inc: { contribution: coins } });
+};
+
+module.exports = { FamilyError, create, list, detail, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };

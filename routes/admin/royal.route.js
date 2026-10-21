@@ -1,0 +1,71 @@
+//express
+const express = require("express");
+const route = express.Router();
+
+//checkAccessWithSecretKey
+const checkAccessWithSecretKey = require("../../checkAccess");
+
+//controller
+const C = require("../../controllers/admin/royal.controller");
+
+const { checkPermission, MODULES } = require("../../middleware/checkPermission.middleware");
+const { safeUpload, handleUpload } = require("../../util/safeUpload");
+
+const art = handleUpload(
+  safeUpload({ allowAnimation: true, maxMb: 15 }).fields([
+    { name: "image", maxCount: 1 },
+    { name: "animation", maxCount: 1 },
+    { name: "badgeImage", maxCount: 1 },
+  ]),
+);
+
+const access = checkAccessWithSecretKey();
+
+route.get("/catalogueOptions", access, C.catalogueOptions);
+
+//Mall items
+route.get("/storeItem/list", checkPermission(MODULES.MALL), access, C.storeItem.list);
+route.post("/storeItem/create", checkPermission(MODULES.MALL), access, art, C.storeItem.create);
+route.patch("/storeItem/update", checkPermission(MODULES.MALL), access, art, C.storeItem.update);
+route.delete("/storeItem/delete", checkPermission(MODULES.MALL), access, C.storeItem.remove);
+
+//SVIP / Nobility plans
+route.get("/membershipTier/list", checkPermission(MODULES.MEMBERSHIP), access, C.membershipTier.list);
+route.post("/membershipTier/create", checkPermission(MODULES.MEMBERSHIP), access, art, C.membershipTier.create);
+route.patch("/membershipTier/update", checkPermission(MODULES.MEMBERSHIP), access, art, C.membershipTier.update);
+route.delete("/membershipTier/delete", checkPermission(MODULES.MEMBERSHIP), access, C.membershipTier.remove);
+
+//Medals
+route.get("/medal/list", checkPermission(MODULES.MEDAL), access, C.medal.list);
+route.post("/medal/create", checkPermission(MODULES.MEDAL), access, art, C.medal.create);
+route.patch("/medal/update", checkPermission(MODULES.MEDAL), access, art, C.medal.update);
+route.delete("/medal/delete", checkPermission(MODULES.MEDAL), access, C.medal.remove);
+route.post("/medal/award", checkPermission(MODULES.MEDAL), access, C.awardMedal);
+route.post("/medal/revoke", checkPermission(MODULES.MEDAL), access, C.revokeMedal);
+
+//Official notices (Messages tab)
+route.get("/announcement/list", checkPermission(MODULES.ANNOUNCEMENT), access, C.announcement.list);
+route.post("/announcement/create", checkPermission(MODULES.ANNOUNCEMENT), access, art, C.announcement.create);
+route.patch("/announcement/update", checkPermission(MODULES.ANNOUNCEMENT), access, art, C.announcement.update);
+route.delete("/announcement/delete", checkPermission(MODULES.ANNOUNCEMENT), access, C.announcement.remove);
+
+//Moments moderation
+route.get("/moment/list", checkPermission(MODULES.MOMENT), access, C.listMoments);
+route.patch("/moment/toggleHidden", checkPermission(MODULES.MOMENT), access, C.toggleMomentHidden);
+route.delete("/moment/delete", checkPermission(MODULES.MOMENT), access, C.deleteMoment);
+
+//Royal settings (exchange, contact, BD, lucky wheel, costs)
+route.get("/settings", checkPermission(MODULES.ROYAL_SETTINGS), access, C.getSettings);
+route.patch("/settings", checkPermission(MODULES.ROYAL_SETTINGS), access, C.updateSettings);
+
+//BD
+route.get("/bd/applications", checkPermission(MODULES.BD), access, C.listBdApplications);
+route.patch("/bd/decide", checkPermission(MODULES.BD), access, C.decideBdApplication);
+route.get("/bd/agencies", checkPermission(MODULES.BD), access, C.listAgenciesForBd);
+route.patch("/bd/assign", checkPermission(MODULES.BD), access, C.assignAgencyBd);
+
+//Families
+route.get("/family/list", checkPermission(MODULES.FAMILY), access, C.listFamilies);
+route.patch("/family/disband", checkPermission(MODULES.FAMILY), access, C.disbandFamily);
+
+module.exports = route;

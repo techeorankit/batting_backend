@@ -30,6 +30,11 @@ const validateUserAccessToken = async (req, res, next) => {
       return res.status(401).json({ status: false, message: "Invalid token. Authorization failed." });
     }
 
+    //the uid header must belong to the token holder, otherwise any signed-in user could act as another user
+    if (decodedToken.uid !== userUid) {
+      return res.status(401).json({ status: false, message: "Token does not match the user. Authorization failed." });
+    }
+
     if (!mongoUser) {
       return res.status(200).json({ status: false, message: "User not found in the database." });
     }

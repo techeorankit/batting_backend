@@ -110,6 +110,8 @@ exports.getUserHostReports = async (req, res) => {
               targetId: 1,
               targetRole: 1,
               reason: 1,
+              category: 1,
+              evidenceImage: 1,
               status: 1,
               proceedAt: 1,
               createdAt: 1,

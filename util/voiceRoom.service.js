@@ -1,0 +1,295 @@
+const crypto = require("crypto");
+const mongoose = require("mongoose");
+const { RtcTokenBuilder, RtcRole } = require("agora-access-token");
+
+const VoiceRoom = require("../models/voiceRoom.model");
+const VoiceRoomMember = require("../models/voiceRoomMember.model");
+const User = require("../models/user.model");
+const Host = require("../models/host.model");
+const Agency = require("../models/agency.model");
+const Gift = require("../models/gift.model");
+const History = require("../models/history.model");
+const generateHistoryUniqueId = require("./generateHistoryUniqueId");
+
+const { VOICE_ROOM_ROLE, HISTORY_TYPE } = require("../types/constant");
+
+const TOKEN_TTL_SECONDS = 24 * 3600;
+const USER_PUBLIC_FIELDS = "_id name image uniqueId gender country countryFlagImage isVip isHost wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName perks";
+
+const socketRoom = (roomObjectId) => `voice:${roomObjectId}`;
+const moderatorSocketRoom = (roomObjectId) => `voice:${roomObjectId}:mods`;
+
+//Agora RTC token; empty when the project runs without an app certificate (App ID only mode)
+const buildRtcToken = (channel, agoraUid, isPublisher) => {
+  if (!settingJSON?.agoraAppId || !settingJSON?.agoraAppCertificate) return "";
+  const expireAt = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
+  return RtcTokenBuilder.buildTokenWithUid(
+    settingJSON.agoraAppId,
+    settingJSON.agoraAppCertificate,
+    channel,
+    agoraUid,
+    isPublisher ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER,
+    expireAt,
+  );
+};
+
+const randomAgoraUid = () => crypto.randomInt(100000, 2147483647);
+
+const hashPassword = (password) => {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(password), salt, 32).toString("hex");
+  return `${salt}:${hash}`;
+};
+
+const verifyPassword = (password, stored) => {
+  if (!stored) return true;
+  const [salt, hash] = stored.split(":");
+  if (!salt || !hash) return false;
+  const candidate = crypto.scryptSync(String(password || ""), salt, 32);
+  const expected = Buffer.from(hash, "hex");
+  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+};
+
+const generateRoomId = async () => {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const roomId = String(crypto.randomInt(1000000, 9999999));
+    if (!(await VoiceRoom.exists({ roomId }))) return roomId;
+  }
+  throw new Error("Could not generate a unique room id");
+};
+
+const emptySeats = (count) => Array.from({ length: count }, (_, index) => ({ index, userId: null, agoraUid: 0, isLocked: false, isMuted: false, isSelfMuted: false }));
+
+const roleOf = (room, userId) => {
+  const id = String(userId);
+  if (String(room.ownerId?._id || room.ownerId) === id) return VOICE_ROOM_ROLE.OWNER;
+  if ((room.admins || []).some((a) => String(a?._id || a) === id)) return VOICE_ROOM_ROLE.ADMIN;
+  return VOICE_ROOM_ROLE.MEMBER;
+};
+
+const isModerator = (room, userId) => roleOf(room, userId) !== VOICE_ROOM_ROLE.MEMBER;
+
+const findRoom = (roomIdOrObjectId) => {
+  if (mongoose.Types.ObjectId.isValid(roomIdOrObjectId) && String(roomIdOrObjectId).length === 24) return VoiceRoom.findById(roomIdOrObjectId);
+  return VoiceRoom.findOne({ roomId: String(roomIdOrObjectId || "") });
+};
+
+//public room state sent to clients (no password hash, users populated)
+const getRoomState = async (roomObjectId) => {
+  const room = await VoiceRoom.findById(roomObjectId).populate("ownerId", USER_PUBLIC_FIELDS).populate("seats.userId", USER_PUBLIC_FIELDS).lean();
+  if (!room) return null;
+
+  const members = await VoiceRoomMember.find({ roomId: room._id }).sort({ joinedAt: 1 }).limit(100).populate("userId", USER_PUBLIC_FIELDS).lean();
+
+  return {
+    _id: room._id,
+    roomId: room.roomId,
+    name: room.name,
+    announcement: room.announcement,
+    welcomeMessage: room.welcomeMessage,
+    coverImage: room.coverImage,
+    theme: room.theme,
+    category: room.category,
+    country: room.country,
+    language: room.language,
+    isPasswordProtected: room.isPasswordProtected,
+    seatCount: room.seatCount,
+    channel: room.channel,
+    isActive: room.isActive && !room.isSuspended,
+    participantCount: room.participantCount,
+    giftCoins: room.giftCoins,
+    owner: room.ownerId,
+    admins: (room.admins || []).map(String),
+    seats: room.seats.map((s) => ({
+      index: s.index,
+      user: s.userId || null,
+      agoraUid: s.userId ? s.agoraUid : 0,
+      isLocked: s.isLocked,
+      isMuted: s.isMuted,
+      isSelfMuted: s.isSelfMuted,
+    })),
+    //"top on the active user list" privilege: those members are listed first
+    members: members
+      .filter((m) => m.userId)
+      .sort((a, b) => Number((b.userId.perks || []).includes("top_list")) - Number((a.userId.perks || []).includes("top_list")))
+      .map((m) => ({ user: m.userId, agoraUid: m.agoraUid, role: roleOf(room, m.userId._id) })),
+  };
+};
+
+const broadcastState = async (roomObjectId) => {
+  const state = await getRoomState(roomObjectId);
+  if (state) io.in(socketRoom(roomObjectId)).emit("voiceRoomState", state);
+  return state;
+};
+
+const refreshParticipantCount = async (roomObjectId) => {
+  const count = await VoiceRoomMember.countDocuments({ roomId: roomObjectId });
+  await VoiceRoom.updateOne({ _id: roomObjectId }, { $set: { participantCount: count, lastActiveAt: new Date() } });
+  return count;
+};
+
+const clearUserSeat = (roomObjectId, userId) =>
+  VoiceRoom.updateOne(
+    { _id: roomObjectId },
+    { $set: { "seats.$[s].userId": null, "seats.$[s].agoraUid": 0, "seats.$[s].isMuted": false, "seats.$[s].isSelfMuted": false } },
+    { arrayFilters: [{ "s.userId": new mongoose.Types.ObjectId(String(userId)) }] },
+  );
+
+//atomic: the seat must be free and unlocked at the moment of writing
+const takeSeat = async (roomObjectId, userId, agoraUid, seatIndex) => {
+  await clearUserSeat(roomObjectId, userId);
+  const result = await VoiceRoom.updateOne(
+    { _id: roomObjectId, isActive: true, seats: { $elemMatch: { index: seatIndex, userId: null, isLocked: false } } },
+    { $set: { "seats.$.userId": userId, "seats.$.agoraUid": agoraUid, "seats.$.isMuted": false, "seats.$.isSelfMuted": false } },
+  );
+  return result.modifiedCount === 1;
+};
+
+const firstFreeSeat = (room) => room.seats.find((s) => !s.userId && !s.isLocked)?.index;
+
+//removes the user from the room; when socketId is given only that connection's presence is removed (reconnect safe)
+const leaveRoom = async (roomObjectId, userId, socketId) => {
+  const filter = { roomId: roomObjectId, userId };
+  if (socketId) filter.socketId = socketId;
+  const removed = await VoiceRoomMember.deleteOne(filter);
+  if (removed.deletedCount === 0) return false;
+  await clearUserSeat(roomObjectId, userId);
+  await refreshParticipantCount(roomObjectId);
+  await broadcastState(roomObjectId);
+  return true;
+};
+
+const closeRoom = async (roomObjectId, reason) => {
+  await VoiceRoom.updateOne({ _id: roomObjectId }, { $set: { isActive: false, participantCount: 0, seats: emptySeats((await VoiceRoom.findById(roomObjectId).select("seatCount").lean())?.seatCount || 8) } });
+  await VoiceRoomMember.deleteMany({ roomId: roomObjectId });
+  io.in(socketRoom(roomObjectId)).emit("voiceRoomClosed", { roomId: String(roomObjectId), reason: reason || "The room was closed." });
+  io.in(socketRoom(roomObjectId)).socketsLeave([socketRoom(roomObjectId), moderatorSocketRoom(roomObjectId)]);
+};
+
+class VoiceGiftError extends Error {}
+
+//coin-safe gift: idempotent on (sender, requestId); deduction is conditional so balances never go negative
+const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, requestId }) => {
+  const count = Math.floor(Number(giftCount));
+  if (!Number.isFinite(count) || count < 1 || count > 999) throw new VoiceGiftError("Invalid gift count.");
+  if (!requestId || typeof requestId !== "string" || requestId.length > 64) throw new VoiceGiftError("requestId is required.");
+  if (String(senderId) === String(receiverId)) throw new VoiceGiftError("You cannot send a gift to yourself.");
+  if (!mongoose.Types.ObjectId.isValid(giftId) || !mongoose.Types.ObjectId.isValid(receiverId)) throw new VoiceGiftError("Invalid gift or receiver.");
+
+  const [gift, receiver, receiverMember, existing] = await Promise.all([
+    Gift.findOne({ _id: giftId, isDelete: false }).select("_id title coin image type svgaImage").lean(),
+    User.findById(receiverId).select("_id name image isHost hostId").lean(),
+    VoiceRoomMember.exists({ roomId: room._id, userId: receiverId }),
+    History.findOne({ userId: senderId, requestId }).select("_id").lean(),
+  ]);
+
+  if (existing) return { duplicate: true };
+  if (!gift) throw new VoiceGiftError("Gift not found.");
+  if (!receiver || !receiverMember) throw new VoiceGiftError("The receiver is not in this room.");
+
+  const totalCoin = Math.abs(Math.round(gift.coin)) * count;
+  const host = receiver.isHost && receiver.hostId ? await Host.findById(receiver.hostId).select("_id agencyId isBlock").lean() : null;
+
+  const adminRate = Number(settingJSON?.adminCommissionRate || 0);
+  const adminShare = host ? Math.round((totalCoin * adminRate) / 100) : 0;
+  const hostEarnings = host ? totalCoin - adminShare : 0;
+
+  let agencyShare = 0;
+  let agency = null;
+  if (host?.agencyId) {
+    agency = await Agency.findById(host.agencyId).select("_id commissionType commission").lean();
+    if (agency?.commissionType === 1) agencyShare = Math.round((hostEarnings * Number(agency.commission || 0)) / 100);
+  }
+
+  //1. claim the requestId first; the unique index rejects a retried request
+  let history;
+  try {
+    history = await History.create({
+      uniqueId: await generateHistoryUniqueId(),
+      type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM,
+      userId: senderId,
+      hostId: host?._id || null,
+      agencyId: host?.agencyId || null,
+      receiverUserId: receiver._id,
+      voiceRoomId: room._id,
+      giftId: gift._id,
+      giftCoin: gift.coin,
+      giftImage: gift.image || "",
+      giftsvgaImage: gift.svgaImage || "",
+      giftType: gift.type || 1,
+      giftCount: count,
+      userCoin: totalCoin,
+      hostCoin: hostEarnings,
+      adminCoin: host ? adminShare : totalCoin,
+      agencyCoin: agencyShare,
+      requestId,
+      date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+    });
+  } catch (error) {
+    if (error?.code === 11000 && error?.keyPattern?.requestId) return { duplicate: true };
+    throw error;
+  }
+
+  //2. conditional deduction: fails instead of going negative
+  const debit = await User.findOneAndUpdate(
+    { _id: senderId, coin: { $gte: totalCoin } },
+    { $inc: { coin: -totalCoin, spentCoins: totalCoin, wealth: totalCoin } },
+    { new: true, projection: { coin: 1 } },
+  ).lean();
+
+  if (!debit) {
+    await History.deleteOne({ _id: history._id });
+    throw new VoiceGiftError("You don't have enough coins.");
+  }
+
+  //3. credits
+  await Promise.all([
+    //non-host receivers earn diamonds (exchangeable for coins); hosts are paid in host coins below
+    (async () => {
+      const pct = host ? 0 : Number((await require("./royalConfig").getConfig()).giftDiamondPercent || 0);
+      const diamonds = Math.floor((totalCoin * pct) / 100);
+      await User.updateOne({ _id: receiver._id }, { $inc: { charm: totalCoin, ...(diamonds > 0 ? { diamonds } : {}) } });
+    })(),
+    VoiceRoom.updateOne({ _id: room._id }, { $inc: { giftCoins: totalCoin }, $set: { lastActiveAt: new Date() } }),
+    host ? Host.updateOne({ _id: host._id }, { $inc: { coin: hostEarnings, totalGifts: count } }) : null,
+    agency
+      ? Agency.updateOne(
+          { _id: agency._id },
+          { $inc: { hostCoins: hostEarnings, totalEarnings: agencyShare, netAvailableEarnings: hostEarnings + agencyShare, totalEarningsWithCommissionAndHostCoin: hostEarnings + agencyShare } },
+        )
+      : null,
+  ]);
+
+  //social side effects; failures must not undo a gift that is already paid for
+  await Promise.all([
+    require("./cp.service").addPoints(senderId, receiver._id, totalCoin),
+    require("./family.service").addContribution(senderId, totalCoin),
+  ]).catch((error) => console.error("gift side effects", error?.message));
+
+  return { duplicate: false, gift, receiver, totalCoin, count, senderCoin: debit.coin };
+};
+
+module.exports = {
+  USER_PUBLIC_FIELDS,
+  socketRoom,
+  moderatorSocketRoom,
+  buildRtcToken,
+  randomAgoraUid,
+  hashPassword,
+  verifyPassword,
+  generateRoomId,
+  emptySeats,
+  roleOf,
+  isModerator,
+  findRoom,
+  getRoomState,
+  broadcastState,
+  refreshParticipantCount,
+  clearUserSeat,
+  takeSeat,
+  firstFreeSeat,
+  leaveRoom,
+  closeRoom,
+  sendGift,
+  VoiceGiftError,
+};

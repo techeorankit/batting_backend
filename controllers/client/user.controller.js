@@ -362,6 +362,12 @@ exports.modifyUserProfile = async (req, res) => {
       return res.status(200).json({ status: false, message: "Mobile number already exists" });
     }
 
+    //animated (GIF) profile pictures are a nobility / SVIP privilege ("Moving personal picture")
+    if (req.file && /\.gif$/i.test(req.file.originalname || req.file.path || "") && !(user.perks || []).includes("animated_avatar")) {
+      deleteFile(req.file);
+      return res.status(200).json({ status: false, message: "Animated profile pictures are a nobility privilege." });
+    }
+
     res.status(200).json({
       status: true,
       message: "The user's profile has been modified.",

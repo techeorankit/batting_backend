@@ -43,6 +43,10 @@ const historySchema = new mongoose.Schema(
 
     paymentGateway: { type: String, default: "" },
 
+    voiceRoomId: { type: mongoose.Schema.Types.ObjectId, ref: "VoiceRoom", default: undefined },
+    receiverUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: undefined }, //gift receiver when it is not a host
+    requestId: { type: String }, //client idempotency key for coin-spending actions
+
     date: { type: String, default: "" },
   },
   {
@@ -57,5 +61,6 @@ historySchema.index({ hostId: 1 });
 historySchema.index({ userId: 1 });
 historySchema.index({ giftId: 1 });
 historySchema.index({ createdAt: -1 });
+historySchema.index({ userId: 1, requestId: 1 }, { unique: true, partialFilterExpression: { requestId: { $type: "string" } } });
 
 module.exports = mongoose.model("History", historySchema);

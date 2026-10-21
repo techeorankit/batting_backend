@@ -33,6 +33,14 @@ exports.HISTORY_TYPE = {
   RANDOM_VIDEO_CALL: 13,
   ADMIN_ADD_COIN: 14,
   ADMIN_DEDUCT_COIN: 15,
+  GIFT_IN_VOICE_ROOM: 16,
+  STORE_PURCHASE: 17,
+  MEMBERSHIP_PURCHASE: 18,
+  SVIP_DAILY_COINS: 19,
+  FAMILY_CREATE: 20,
+  CP_INVITE: 21,
+  DIAMOND_EXCHANGE: 22,
+  LUCKY_WHEEL: 23,
 };
 
 exports.MESSAGE_TYPE = {
@@ -72,3 +80,20 @@ exports.STATUS_OF_REPORT = {
   PENDING: 1,
   SOLVED: 2,
 };
+
+exports.VOICE_ROOM_SEAT_COUNTS = [8, 12, 16];
+
+exports.VOICE_ROOM_ROLE = {
+  OWNER: "owner",
+  ADMIN: "admin",
+  MEMBER: "member",
+};
+
+exports.STORE_CATEGORIES = ["frame", "vehicle", "entry", "bubble", "headwear"];
+
+exports.MEMBERSHIP_TYPES = ["svip", "nobility"];
+
+exports.MEDAL_CATEGORIES = ["mission", "special", "activity"];
+
+//real counters a medal can track (see util/medal.service.js)
+exports.MEDAL_METRICS = ["manual", "checkin_days", "gift_coins_sent", "gift_coins_received", "recharge_coins", "followers", "moments_posted", "voice_room_gifts"];

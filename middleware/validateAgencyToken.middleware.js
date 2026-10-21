@@ -30,6 +30,11 @@ const validateAgencyFirebaseToken = async (req, res, next) => {
       return res.status(401).json({ status: false, message: "Invalid token. Authorization failed." });
     }
 
+    //the uid header must belong to the token holder; otherwise any signed-in Firebase user could claim this account
+    if (decodedToken.uid !== agencyUid) {
+      return res.status(401).json({ status: false, message: "Token does not match the account. Authorization failed." });
+    }
+
     if (!agency) {
       return res.status(401).json({ status: false, message: "Agency not found. Authorization failed." });
     }

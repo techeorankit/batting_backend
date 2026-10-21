@@ -29,6 +29,17 @@ const moment = require("moment-timezone");
 //agora-access-token
 const { RtcTokenBuilder, RtcRole } = require("agora-access-token");
 
+//voice party rooms
+const registerVoiceRoomEvents = require("./socket/voiceRoom.socket");
+const VoiceRoom = require("./models/voiceRoom.model");
+const VoiceRoomMember = require("./models/voiceRoomMember.model");
+
+//presence does not survive a restart: start every room empty
+Promise.all([
+  VoiceRoomMember.deleteMany({}),
+  VoiceRoom.updateMany({}, { $set: { participantCount: 0, "seats.$[].userId": null, "seats.$[].agoraUid": 0, "seats.$[].isMuted": false, "seats.$[].isSelfMuted": false } }),
+]).catch((error) => console.error("Voice room presence reset failed:", error?.message));
+
 io.on("connection", async (socket) => {
   console.log("Socket Connection done Client ID: ", socket.id);
 
@@ -40,6 +51,8 @@ io.on("connection", async (socket) => {
   }
 
   console.log("Socket connected with:", id);
+
+  registerVoiceRoomEvents(socket);
 
   if (globalRoom) {
     if (!socket.rooms.has(globalRoom)) {
@@ -2231,6 +2244,13 @@ io.on("connection", async (socket) => {
         return;
       }
 
+      //deduct first; a concurrent request that drained the balance must not produce a free gift
+      const debit = await User.updateOne({ _id: senderUser._id, coin: { $gte: totalCoin } }, { $inc: { coin: -totalCoin, spentCoins: totalCoin } });
+      if (debit.modifiedCount !== 1) {
+        io.in(`globalRoom:${giftData.senderId}`).emit("liveGiftReceived", { error: "You don't have enough coins" });
+        return;
+      }
+
       io.in(giftData.liveHistoryId).emit("liveGiftReceived", giftData);
 
       const adminCommissionRate = settingJSON.adminCommissionRate;
@@ -2289,15 +2309,6 @@ io.on("connection", async (socket) => {
           : Promise.resolve();
 
       await Promise.all([
-        User.updateOne(
-          { _id: senderUser._id, coin: { $gte: totalCoin } },
-          {
-            $inc: {
-              coin: -totalCoin,
-              spentCoins: totalCoin,
-            },
-          },
-        ),
         Host.updateOne({ _id: receiver._id }, { $inc: { coin: hostEarnings, totalGifts: 1 } }),
         History.create({
           uniqueId: uniqueId,

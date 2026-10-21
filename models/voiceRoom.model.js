@@ -1,0 +1,57 @@
+const mongoose = require("mongoose");
+
+const { VOICE_ROOM_SEAT_COUNTS } = require("../types/constant");
+
+const seatSchema = new mongoose.Schema(
+  {
+    index: { type: Number, required: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    agoraUid: { type: Number, default: 0 },
+    isLocked: { type: Boolean, default: false },
+    isMuted: { type: Boolean, default: false }, //muted by owner/admin; the user cannot unmute themselves
+    isSelfMuted: { type: Boolean, default: false },
+  },
+  { _id: false },
+);
+
+const voiceRoomSchema = new mongoose.Schema(
+  {
+    roomId: { type: String, unique: true, trim: true }, //public numeric id shown in the app
+    ownerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    admins: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+    bannedUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+
+    name: { type: String, trim: true, default: "" },
+    announcement: { type: String, trim: true, default: "" },
+    welcomeMessage: { type: String, trim: true, default: "" },
+    coverImage: { type: String, default: "" },
+    theme: { type: String, default: "royal" },
+    category: { type: String, trim: true, lowercase: true, default: "chat" },
+    country: { type: String, trim: true, lowercase: true, default: "" },
+    language: { type: String, trim: true, lowercase: true, default: "" },
+
+    passwordHash: { type: String, default: "", select: false },
+    isPasswordProtected: { type: Boolean, default: false },
+
+    seatCount: { type: Number, enum: VOICE_ROOM_SEAT_COUNTS, default: 8 },
+    seats: { type: [seatSchema], default: [] },
+
+    channel: { type: String, unique: true },
+    isActive: { type: Boolean, default: true },
+    isSuspended: { type: Boolean, default: false }, //set by admin
+
+    participantCount: { type: Number, default: 0 },
+    giftCoins: { type: Number, default: 0 }, //room popularity
+    lastActiveAt: { type: Date, default: Date.now },
+  },
+  {
+    timestamps: true,
+    versionKey: false,
+  },
+);
+
+voiceRoomSchema.index({ ownerId: 1 });
+voiceRoomSchema.index({ isActive: 1, isSuspended: 1, participantCount: -1, giftCoins: -1 });
+voiceRoomSchema.index({ country: 1, isActive: 1 });
+
+module.exports = mongoose.model("VoiceRoom", voiceRoomSchema);

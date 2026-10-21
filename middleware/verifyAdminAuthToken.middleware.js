@@ -35,6 +35,11 @@ const validateAdminFirebaseToken = async (req, res, next) => {
       return res.status(401).json({ status: false, message: "Invalid token. Authorization failed." });
     }
 
+    //the uid header must belong to the token holder; otherwise any signed-in Firebase user could claim this account
+    if (decodedToken.uid !== adminUid) {
+      return res.status(401).json({ status: false, message: "Token does not match the account. Authorization failed." });
+    }
+
     if (adminUser) {
       req.admin = adminUser;
     } else if (subadminUser) {

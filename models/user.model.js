@@ -30,6 +30,30 @@ const userSchema = new mongoose.Schema(
     coin: { type: Number, default: 0 },
     spentCoins: { type: Number, default: 0 },
     rechargedCoins: { type: Number, default: 0 }, //totalTopUp (Total coins the user has topped up)
+    wealth: { type: Number, default: 0 }, //coins spent on gifts in voice rooms (wealth ranking)
+    charm: { type: Number, default: 0 }, //gift value received in voice rooms (charm ranking)
+    displayRoles: { type: [String], default: [] }, //active decorative roles, highest priority first (see types/roles.js)
+
+    //equipped Mall items, denormalised so rooms and profiles render without extra queries
+    equipped: {
+      frame: { itemId: { type: mongoose.Schema.Types.ObjectId, default: null }, name: { type: String, default: "" }, image: { type: String, default: "" }, animation: { type: String, default: "" } },
+      vehicle: { itemId: { type: mongoose.Schema.Types.ObjectId, default: null }, name: { type: String, default: "" }, image: { type: String, default: "" }, animation: { type: String, default: "" } },
+      entry: { itemId: { type: mongoose.Schema.Types.ObjectId, default: null }, name: { type: String, default: "" }, image: { type: String, default: "" }, animation: { type: String, default: "" } },
+      bubble: { itemId: { type: mongoose.Schema.Types.ObjectId, default: null }, name: { type: String, default: "" }, image: { type: String, default: "" }, animation: { type: String, default: "" } },
+      headwear: { itemId: { type: mongoose.Schema.Types.ObjectId, default: null }, name: { type: String, default: "" }, image: { type: String, default: "" }, animation: { type: String, default: "" } },
+    },
+
+    svipLevel: { type: Number, default: 0 },
+    svipExpiresAt: { type: Date, default: null },
+    nobilityLevel: { type: Number, default: 0 },
+    nobilityName: { type: String, default: "" },
+    nobilityExpiresAt: { type: Date, default: null },
+
+    familyId: { type: mongoose.Schema.Types.ObjectId, ref: "Family", default: null },
+    cpPartnerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    honorTitle: { type: String, trim: true, default: "" },
+    perks: { type: [String], default: [] }, //privilege keys from active SVIP / nobility plans (util/perks.js)
+    diamonds: { type: Number, default: 0 }, //gift income of non-host users, exchangeable for coins
 
     isVip: { type: Boolean, default: false },
     vipPlanStartDate: { type: String, default: null },
@@ -63,5 +87,6 @@ const userSchema = new mongoose.Schema(
 userSchema.index({ identity: 1, loginType: 1 });
 userSchema.index({ isBlock: 1 });
 userSchema.index({ createdAt: -1 });
+userSchema.index({ displayRoles: 1 });
 
 module.exports = mongoose.model("User", userSchema);

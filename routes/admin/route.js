@@ -36,6 +36,9 @@ const report = require("./report.route");
 const login = require("./login.route");
 const language = require("./language.route");
 const translation = require("./translation.route");
+const voiceRoom = require("./voiceRoom.route");
+const userRole = require("./userRole.route");
+const royal = require("./royal.route");
 
 //exports admin's route.js
 route.use("/admin", admin);
@@ -58,6 +61,9 @@ route.use("/history", validateAdminToken, history);
 route.use("/dailyRewardCoin", validateAdminToken, dailyRewardCoin);
 route.use("/liveBroadcastHistory", validateAdminToken, liveBroadcastHistory);
 route.use("/currency", validateAdminToken, currency);
+route.use("/voiceRoom", validateAdminToken, voiceRoom);
+route.use("/userRole", validateAdminToken, userRole);
+route.use("/royal", validateAdminToken, royal);
 route.use("/withdrawalRequest", validateAdminToken, withdrawalRequest);
 route.use("/notification", validateAdminToken, notification);
 route.use("/message", validateAdminToken, message);

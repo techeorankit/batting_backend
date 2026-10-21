@@ -17,6 +17,13 @@ exports.submitReport = async (req, res) => {
       return res.status(400).json({ status: false, message: "Invalid reporterRole or targetRole." });
     }
 
+    //the reporter must be the signed-in user, or a host profile that belongs to them
+    if (req.user?.userId) {
+      const ownsReporter =
+        reporterRole === "user" ? String(reporterId) === String(req.user.userId) : Boolean(await Host.exists({ _id: reporterId, userId: req.user.userId }));
+      if (!ownsReporter) return res.status(403).json({ status: false, message: "You can only report as yourself." });
+    }
+
     if (reporterId === targetId && reporterRole === targetRole) {
       return res.status(400).json({ status: false, message: "You cannot report yourself." });
     }
