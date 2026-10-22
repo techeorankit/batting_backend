@@ -21,6 +21,7 @@ route.post("/leaveVoiceRoom", ...guard, VoiceRoomController.leaveVoiceRoom);
 route.patch("/updateVoiceRoom", ...guard, VoiceRoomController.updateVoiceRoom);
 route.post("/setVoiceRoomAdmin", ...guard, VoiceRoomController.setVoiceRoomAdmin);
 route.post("/closeVoiceRoom", ...guard, VoiceRoomController.closeVoiceRoom);
+route.post("/startLive", ...guard, VoiceRoomController.startLive);
 route.get("/voiceRoomGifts", ...guard, VoiceRoomController.voiceRoomGifts);
 route.get("/voiceRanking", ...guard, VoiceRoomController.voiceRanking);
 route.get("/roleCatalogue", ...guard, VoiceRoomController.roleCatalogue);

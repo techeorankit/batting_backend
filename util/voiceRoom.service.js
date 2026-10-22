@@ -109,6 +109,8 @@ const getRoomState = async (roomObjectId) => {
     isPasswordProtected: room.isPasswordProtected,
     seatCount: room.seatCount,
     channel: room.channel,
+    mode: room.mode || "audio",
+    liveStartedAt: room.liveStartedAt || null,
     isActive: room.isActive && !room.isSuspended,
     participantCount: room.participantCount,
     giftCoins: room.giftCoins,
@@ -138,7 +140,7 @@ const broadcastState = async (roomObjectId) => {
 
 const refreshParticipantCount = async (roomObjectId) => {
   const count = await VoiceRoomMember.countDocuments({ roomId: roomObjectId });
-  await VoiceRoom.updateOne({ _id: roomObjectId }, { $set: { participantCount: count, lastActiveAt: new Date() } });
+  await VoiceRoom.updateOne({ _id: roomObjectId }, { $set: { participantCount: count, lastActiveAt: new Date() }, $max: { peakViewers: count } });
   return count;
 };
 
@@ -161,6 +163,8 @@ const takeSeat = async (roomObjectId, userId, agoraUid, seatIndex) => {
 
 const firstFreeSeat = (room) => room.seats.find((s) => !s.userId && !s.isLocked)?.index;
 
+const LIVE_RECONNECT_GRACE_MS = 20 * 1000;
+
 //removes the user from the room; when socketId is given only that connection's presence is removed (reconnect safe)
 const leaveRoom = async (roomObjectId, userId, socketId) => {
   const filter = { roomId: roomObjectId, userId };
@@ -169,14 +173,42 @@ const leaveRoom = async (roomObjectId, userId, socketId) => {
   if (removed.deletedCount === 0) return false;
   await clearUserSeat(roomObjectId, userId);
   await refreshParticipantCount(roomObjectId);
+
+  //a video live ends with its broadcaster; a dropped connection gets a short grace period to come back
+  const room = await VoiceRoom.findById(roomObjectId).select("mode ownerId isActive").lean();
+  if (room?.mode === "video" && room.isActive && String(room.ownerId) === String(userId)) {
+    if (!socketId) {
+      await closeRoom(roomObjectId, "The live has ended.");
+      return true;
+    }
+    setTimeout(async () => {
+      try {
+        if (!(await VoiceRoomMember.exists({ roomId: roomObjectId, userId }))) await closeRoom(roomObjectId, "The live has ended.");
+      } catch (error) {
+        console.error("live grace close", error?.message);
+      }
+    }, LIVE_RECONNECT_GRACE_MS).unref?.();
+  }
   await broadcastState(roomObjectId);
   return true;
 };
 
+//numbers shown when a video live ends
+const liveSummary = (room) => ({
+  durationSec: room.liveStartedAt ? Math.max(0, Math.round((Date.now() - new Date(room.liveStartedAt).getTime()) / 1000)) : 0,
+  peakViewers: room.peakViewers || 0,
+  giftCoins: room.giftCoins || 0,
+});
+
 const closeRoom = async (roomObjectId, reason) => {
-  await VoiceRoom.updateOne({ _id: roomObjectId }, { $set: { isActive: false, participantCount: 0, seats: emptySeats((await VoiceRoom.findById(roomObjectId).select("seatCount").lean())?.seatCount || 8) } });
+  const room = await VoiceRoom.findById(roomObjectId).select("seatCount mode liveStartedAt peakViewers giftCoins").lean();
+  await VoiceRoom.updateOne({ _id: roomObjectId }, { $set: { isActive: false, participantCount: 0, seats: emptySeats(room?.seatCount || 8) } });
   await VoiceRoomMember.deleteMany({ roomId: roomObjectId });
-  io.in(socketRoom(roomObjectId)).emit("voiceRoomClosed", { roomId: String(roomObjectId), reason: reason || "The room was closed." });
+  io.in(socketRoom(roomObjectId)).emit("voiceRoomClosed", {
+    roomId: String(roomObjectId),
+    reason: reason || "The room was closed.",
+    ...(room?.mode === "video" ? { summary: liveSummary(room) } : {}),
+  });
   io.in(socketRoom(roomObjectId)).socketsLeave([socketRoom(roomObjectId), moderatorSocketRoom(roomObjectId)]);
 };
 

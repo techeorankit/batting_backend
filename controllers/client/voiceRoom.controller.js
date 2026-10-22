@@ -44,7 +44,7 @@ exports.createVoiceRoom = async (req, res) => {
       lastActiveAt: new Date(),
     };
 
-    let room = await VoiceRoom.findOne({ ownerId: userId });
+    let room = await VoiceRoom.findOne({ ownerId: userId, mode: { $ne: "video" } });
 
     if (room) {
       if (room.isSuspended) return res.status(200).json({ status: false, message: "Your room is suspended by the admin." });
@@ -74,6 +74,68 @@ exports.createVoiceRoom = async (req, res) => {
 };
 
 //discovery list: tab=hot|new|country, optional country, category, search; paginated
+const LIVE_PUSH_COOLDOWN_MS = 30 * 60 * 1000;
+const LIVE_PUSH_MAX_FOLLOWERS = 300;
+
+//tells followers someone they follow went live (at most once per 30 minutes per broadcaster)
+const notifyFollowersLive = async (room, user) => {
+  const claimed = await VoiceRoom.updateOne(
+    { _id: room._id, $or: [{ liveNotifiedAt: null }, { liveNotifiedAt: { $lt: new Date(Date.now() - LIVE_PUSH_COOLDOWN_MS) } }] },
+    { $set: { liveNotifiedAt: new Date() } },
+  );
+  if (claimed.modifiedCount !== 1) return;
+  const UserFollow = require("../../models/userFollow.model");
+  const { notify } = require("../../util/push.service");
+  const followers = await UserFollow.find({ followingId: user._id }).sort({ createdAt: -1 }).limit(LIVE_PUSH_MAX_FOLLOWERS).select("followerId").lean();
+  for (const f of followers) {
+    notify(f.followerId, { title: `${user.name || "Someone"} is live now`, body: room.name || "Tap to watch", type: "USER_LIVE", extra: { roomId: String(room._id) } });
+  }
+};
+
+//any user goes live with their camera: (re)opens their video room for a fresh session
+exports.startLive = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const user = await User.findById(userId).select("_id name country isBlock").lean();
+    if (!user || user.isBlock) return res.status(200).json({ status: false, message: "User not allowed." });
+    if (await VoiceRoom.exists({ ownerId: userId, mode: "video", isSuspended: true })) {
+      return res.status(200).json({ status: false, message: "Your live is suspended by the admin." });
+    }
+
+    const title = cleanText(req.body?.title, MAX_TEXT.name) || `${user.name || "Dream"} is live`;
+    const session = {
+      name: title,
+      announcement: cleanText(req.body?.announcement, MAX_TEXT.announcement),
+      category: cleanText(req.body?.category, 20).toLowerCase() || "chat",
+      coverImage: cleanText(req.body?.coverImage, 500),
+      country: user.country || "",
+      isActive: true,
+      giftCoins: 0,
+      peakViewers: 0,
+      liveStartedAt: new Date(),
+      lastActiveAt: new Date(),
+      seats: svc.emptySeats(8),
+    };
+
+    let room = await VoiceRoom.findOne({ ownerId: userId, mode: "video" });
+    if (room) {
+      //a crashed previous session: clear its presence first
+      await VoiceRoomMember.deleteMany({ roomId: room._id });
+      Object.assign(room, session, { participantCount: 0 });
+      await room.save();
+    } else {
+      const roomId = await svc.generateRoomId();
+      room = await VoiceRoom.create({ ...session, roomId, ownerId: userId, mode: "video", seatCount: 8, channel: `live_${roomId}` });
+    }
+
+    notifyFollowersLive(room, user).catch((error) => console.error("live push", error?.message));
+    return res.status(200).json({ status: true, message: "You are live.", data: await svc.getRoomState(room._id) });
+  } catch (error) {
+    console.error("startLive", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
 exports.listVoiceRooms = async (req, res) => {
   try {
     const start = Math.max(1, parseInt(req.query.start) || 1);
@@ -83,7 +145,7 @@ exports.listVoiceRooms = async (req, res) => {
     const category = cleanText(req.query.category, 20).toLowerCase();
     const search = cleanText(req.query.search, 40);
 
-    const filter = { isActive: true, isSuspended: false };
+    const filter = { isActive: true, isSuspended: false, mode: req.query.mode === "video" ? "video" : { $ne: "video" } };
     if (tab === "country" && country) filter.country = country;
     if (category) filter.category = category;
     if (search) {
@@ -98,7 +160,7 @@ exports.listVoiceRooms = async (req, res) => {
         .sort(sort)
         .skip((start - 1) * limit)
         .limit(limit)
-        .select("roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId createdAt")
+        .select("roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId mode liveStartedAt createdAt")
         .populate("ownerId", svc.USER_PUBLIC_FIELDS)
         .lean(),
       VoiceRoom.countDocuments(filter),
@@ -118,7 +180,7 @@ exports.listVoiceRooms = async (req, res) => {
 
 exports.myVoiceRoom = async (req, res) => {
   try {
-    const room = await VoiceRoom.findOne({ ownerId: req.user.userId }).select("_id").lean();
+    const room = await VoiceRoom.findOne({ ownerId: req.user.userId, mode: { $ne: "video" } }).select("_id").lean();
     return res.status(200).json({ status: true, message: room ? "Room found." : "No room yet.", data: room ? await svc.getRoomState(room._id) : null });
   } catch (error) {
     console.error("myVoiceRoom", error);
@@ -153,7 +215,11 @@ exports.joinVoiceRoom = async (req, res) => {
     await VoiceRoomMember.updateOne({ roomId: room._id, userId }, { $setOnInsert: { agoraUid, joinedAt: new Date() } }, { upsert: true });
     await svc.refreshParticipantCount(room._id);
 
-    const onSeat = room.seats.some((s) => String(s.userId) === String(userId));
+    let onSeat = room.seats.some((s) => String(s.userId) === String(userId));
+    if (room.mode === "video" && role === VOICE_ROOM_ROLE.OWNER && !onSeat) {
+      await VoiceRoom.updateOne({ _id: room._id, "seats.index": 0 }, { $set: { "seats.$.isLocked": false } });
+      onSeat = await svc.takeSeat(room._id, userId, agoraUid, 0);
+    }
 
     return res.status(200).json({
       status: true,

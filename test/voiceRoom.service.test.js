@@ -121,3 +121,38 @@ test("room passwords are hashed and verified", () => {
   assert.equal(svc.verifyPassword("secret", stored), true);
   assert.equal(svc.verifyPassword("wrong", stored), false);
 });
+
+test("a video live ends with a summary when its broadcaster leaves; viewers leaving do not end it", async () => {
+  const live = await VoiceRoom.create({
+    roomId: "7654321", ownerId: other._id, name: "Live", mode: "video", seatCount: 8, seats: svc.emptySeats(8), channel: "live_7654321",
+    liveStartedAt: new Date(Date.now() - 90 * 1000), giftCoins: 500,
+  });
+  await VoiceRoomMember.create([
+    { roomId: live._id, userId: other._id, agoraUid: 2001 },
+    { roomId: live._id, userId: receiver._id, agoraUid: 2002 },
+  ]);
+  await svc.takeSeat(live._id, other._id, 2001, 0);
+  await svc.refreshParticipantCount(live._id);
+
+  emitted.length = 0;
+  await svc.leaveRoom(live._id, receiver._id);
+  assert.equal((await VoiceRoom.findById(live._id).lean()).isActive, true);
+  assert.equal(emitted.some((e) => e.event === "voiceRoomClosed"), false);
+
+  await svc.leaveRoom(live._id, other._id);
+  const after = await VoiceRoom.findById(live._id).lean();
+  assert.equal(after.isActive, false);
+  assert.equal(after.peakViewers, 2);
+  const closed = emitted.find((e) => e.event === "voiceRoomClosed");
+  assert.ok(closed, "voiceRoomClosed was emitted");
+  assert.equal(closed.payload.summary.giftCoins, 500);
+  assert.equal(closed.payload.summary.peakViewers, 2);
+  assert.ok(closed.payload.summary.durationSec >= 89);
+});
+
+test("closing an audio room sends no live summary", async () => {
+  emitted.length = 0;
+  await svc.closeRoom(room._id, "bye");
+  const closed = emitted.find((e) => e.event === "voiceRoomClosed");
+  assert.equal(closed.payload.summary, undefined);
+});

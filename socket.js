@@ -39,6 +39,8 @@ const VoiceRoomMember = require("./models/voiceRoomMember.model");
 Promise.all([
   VoiceRoomMember.deleteMany({}),
   VoiceRoom.updateMany({}, { $set: { participantCount: 0, "seats.$[].userId": null, "seats.$[].agoraUid": 0, "seats.$[].isMuted": false, "seats.$[].isSelfMuted": false } }),
+  //a video live cannot outlive its broadcaster's connection
+  VoiceRoom.updateMany({ mode: "video", isActive: true }, { $set: { isActive: false } }),
 ])
   .then(() => require("./util/voiceRoomDemo").start())
   .catch((error) => console.error("Voice room presence reset failed:", error?.message));

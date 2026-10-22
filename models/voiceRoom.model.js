@@ -41,8 +41,13 @@ const voiceRoomSchema = new mongoose.Schema(
     isSuspended: { type: Boolean, default: false }, //set by admin
 
     participantCount: { type: Number, default: 0 },
-    giftCoins: { type: Number, default: 0 }, //room popularity
+    giftCoins: { type: Number, default: 0 }, //room popularity (a video live counts only its current session)
     lastActiveAt: { type: Date, default: Date.now },
+    //"video": any user's camera live (the owner broadcasts on seat 0, guests may join seats with audio)
+    mode: { type: String, enum: ["audio", "video"], default: "audio" },
+    liveStartedAt: { type: Date, default: null },
+    peakViewers: { type: Number, default: 0 },
+    liveNotifiedAt: { type: Date, default: null }, //last "is live" push to followers (rate limit)
     //demo rooms (scripts/seedRoyalDemo.js): the cast is put back on its seats after every restart
     //and util/voiceRoomDemo.js plays chat, gifts and entries while real users are listening
     isDemo: { type: Boolean, default: false },
