@@ -1,0 +1,225 @@
+//Invite & earn, coin sellers, Weekly Star, special IDs and party-room extras against a throwaway local database.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+
+const emitted = [];
+global.io = { in: () => ({ emit: (event, data) => emitted.push({ event, data }) }), to: () => ({ emit() {} }) };
+global.settingJSON = {};
+
+const url = process.env.TEST_MONGO_URL_FEATURES || "mongodb://127.0.0.1:27017/dreamlive_features_test";
+if (!/test/i.test(url)) throw new Error("Refusing to run: test database URL must contain 'test'");
+
+const User = require("../models/user.model");
+const History = require("../models/history.model");
+const Gift = require("../models/gift.model");
+const StoreItem = require("../models/storeItem.model");
+const Inventory = require("../models/inventory.model");
+const Referral = require("../models/referral.model");
+const StarWeekResult = require("../models/starWeekResult.model");
+const LuckyBag = require("../models/luckyBag.model");
+const VoiceRoom = require("../models/voiceRoom.model");
+const VoiceRoomMember = require("../models/voiceRoomMember.model");
+const RoyalConfig = require("../models/royalConfig.model");
+const referral = require("../util/referral.service");
+const seller = require("../util/seller.service");
+const star = require("../util/weeklyStar.service");
+const store = require("../util/store.service");
+const extras = require("../util/roomExtras.service");
+const { weekRange } = require("../util/cpRank.service");
+const { clearCache: clearConfig } = require("../util/royalConfig");
+const { HISTORY_TYPE } = require("../types/constant");
+
+const DAY = 24 * 3600 * 1000;
+let n = 0;
+const user = (name, extra = {}) => User.create({ name, uniqueId: String(10000000 + ++n), firebaseUid: `${name}-${n}`, coin: 0, ...extra });
+const coinsOf = async (u) => (await User.findById(u._id).select("coin tradeCoins").lean());
+
+test.before(async () => {
+  await mongoose.connect(url, { serverSelectionTimeoutMS: 5000 });
+  await mongoose.connection.dropDatabase();
+  await Promise.all([User.init(), History.init(), Referral.init(), StarWeekResult.init(), Inventory.init(), RoyalConfig.init()]);
+});
+
+test.after(async () => {
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+
+test.beforeEach(() => {
+  clearConfig();
+  star.clearCache();
+});
+
+test("referral: inviter earns once, own code and old accounts are refused", async () => {
+  const inviter = await user("Inviter");
+  const fresh = await user("Fresh");
+  const old = await user("Old");
+  await User.collection.updateOne({ _id: old._id }, { $set: { createdAt: new Date(Date.now() - 30 * DAY) } });
+
+  await assert.rejects(referral.apply({ userId: fresh._id, code: fresh.uniqueId }), /own code/);
+  await assert.rejects(referral.apply({ userId: old._id, code: inviter.uniqueId }), /within 7 days/);
+
+  const r = await referral.apply({ userId: fresh._id, code: inviter.uniqueId });
+  assert.equal(r.coins, 1000);
+  await assert.rejects(referral.apply({ userId: fresh._id, code: inviter.uniqueId }), /already used/);
+  assert.equal((await coinsOf(inviter)).coin, 1000);
+
+  const s = await referral.summary(inviter._id);
+  assert.equal(s.invitedCount, 1);
+  assert.equal(s.earnedCoins, 1000);
+  assert.equal(s.invited[0].user.name, "Fresh");
+  assert.equal((await referral.summary(fresh._id)).canApply, false);
+});
+
+test("coin seller: balance and trade transfers are exact and idempotent", async () => {
+  const normal = await user("Seller", { coin: 500, displayRoles: ["coin_seller"] });
+  const superSeller = await user("Super", { coin: 0, tradeCoins: 0, displayRoles: ["super_coin_seller"] });
+  const buyer = await user("Buyer");
+  const nobody = await user("Nobody", { coin: 100 });
+
+  await assert.rejects(seller.transfer({ userId: nobody._id, targetId: buyer.uniqueId, amount: 10, requestId: "x1" }), /Only coin sellers/);
+  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "x2" }), /super coin sellers/);
+  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 501, requestId: "x3" }), /Not enough/);
+
+  const first = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
+  const again = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
+  assert.equal(first.coin, 300);
+  assert.equal(again.duplicate, true);
+  assert.equal((await coinsOf(buyer)).coin, 200);
+
+  await assert.rejects(seller.adjustTrade({ userId: normal._id, amount: 100 }), /super coin sellers only/);
+  await seller.adjustTrade({ userId: superSeller._id, amount: 1000, note: "top up" });
+  //two taps at once with different ids: only what the trade account holds can leave it
+  const results = await Promise.allSettled([
+    seller.transfer({ userId: superSeller._id, targetId: buyer.uniqueId, amount: 700, source: "trade", requestId: "s1" }),
+    seller.transfer({ userId: superSeller._id, targetId: buyer.uniqueId, amount: 700, source: "trade", requestId: "s2" }),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await coinsOf(superSeller)).tradeCoins, 300);
+  assert.equal((await coinsOf(buyer)).coin, 900);
+
+  const out = await seller.records({ userId: superSeller._id, type: "out" });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].source, "trade");
+  assert.equal((await seller.info(superSeller._id)).last24h.coins, 700);
+});
+
+test("special ID: one owner at a time, shown as the user's ID once equipped", async () => {
+  const item = await StoreItem.create({ category: "special_id", name: "888888", price: 100, durationDays: 30 });
+  const rich = await user("Rich", { coin: 1000 });
+  const other = await user("Other", { coin: 1000 });
+  const bought = await store.purchase({ userId: rich._id, itemId: item._id, requestId: "sp1" });
+  assert.equal(bought.duplicate, false);
+  await assert.rejects(store.purchase({ userId: other._id, itemId: item._id, requestId: "sp2" }), /already belongs/);
+
+  const inv = await Inventory.findOne({ userId: rich._id, itemId: item._id }).lean();
+  await store.setEquipped({ userId: rich._id, inventoryId: inv._id, equip: true });
+  assert.equal((await User.findById(rich._id).lean()).specialId, "888888");
+  const list = await store.listItems({ category: "special_id" });
+  assert.equal(list.find((i) => i.name === "888888").isTaken, true);
+  //the special ID works as an invite code / transfer target too
+  const fresh = await user("Fresh2");
+  await referral.apply({ userId: fresh._id, code: "888888" });
+  assert.equal((await coinsOf(rich)).coin, 1900);
+});
+
+test("weekly star: lists count only the week's star gifts; settling pays the top 3 once", async () => {
+  const [g1, g2, g3] = await Gift.create([{ coin: 10 }, { coin: 900 }, { coin: 50 }]);
+  await RoyalConfig.updateOne({}, { $set: { starGiftIds: [g1._id, g2._id] } }, { upsert: true });
+  clearConfig();
+  await star.ensureDefaults();
+  const [s1, s2, r1] = await Promise.all([user("S1"), user("S2"), user("R1")]);
+  const { start } = weekRange();
+  const lastWeek = new Date(start.getTime() - 3 * DAY);
+  const send = (from, gift, count, createdAt = new Date()) =>
+    History.create({ uniqueId: `SH-${++n}`, type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: from._id, receiverUserId: r1._id, giftId: gift._id, giftCount: count, userCoin: gift.coin * count, date: "", createdAt });
+  await Promise.all([send(s1, g1, 5), send(s2, g2, 2), send(s2, g3, 99), send(s1, g1, 7, lastWeek)]);
+
+  const board = await star.board({ tab: "this" });
+  assert.equal(board.gifts.length, 2);
+  assert.deepEqual(board.supporters.map((r) => [r.user.name, r.score]), [["S1", 5], ["S2", 2]]);
+  assert.deepEqual(board.charm.map((r) => [r.user.name, r.score]), [["R1", 7]]);
+  assert.equal((await star.board({ tab: "reward" })).rewards.giving[0].coins, 30000);
+
+  //the week before the feature existed is skipped
+  assert.equal((await star.settleLastWeek()).skipped, true);
+  //once the week is known it pays exactly once
+  await StarWeekResult.create({ weekStart: new Date(start.getTime() - 7 * DAY), weekEnd: start, giftIds: [g1._id] });
+  const settled = await star.settleLastWeek();
+  assert.equal(settled.alreadySettled, false);
+  assert.equal((await star.settleLastWeek()).alreadySettled, true);
+  assert.equal((await coinsOf(s1)).coin, 30000);
+  assert.equal((await coinsOf(r1)).coin, 30000);
+});
+
+test("lucky bag: shares add up, one grab per person, leftovers go back", async () => {
+  const shares = extras.split(1000, 7);
+  assert.equal(shares.length, 7);
+  assert.equal(shares.reduce((s, x) => s + x, 0), 1000);
+  assert.ok(shares.every((x) => x >= 1));
+
+  const owner = await user("BagOwner", { coin: 5000 });
+  const room = await VoiceRoom.create({ roomId: "7000001", ownerId: owner._id, channel: "bag-room", seats: [] });
+  const guests = await Promise.all([1, 2, 3].map((i) => user(`G${i}`)));
+  const outsider = await user("Outsider");
+  await VoiceRoomMember.create([owner, ...guests].map((u, i) => ({ roomId: room._id, userId: u._id, agoraUid: 100 + i })));
+
+  await assert.rejects(extras.sendLuckyBag({ roomId: room._id, userId: owner._id, total: 50, count: 2, requestId: "b0" }), /100 to/);
+  const sent = await extras.sendLuckyBag({ roomId: room._id, userId: owner._id, total: 1000, count: 2, requestId: "b1" });
+  assert.equal(sent.coin, 4000);
+  assert.ok(emitted.some((e) => e.event === "voiceRoomLuckyBag"));
+
+  await assert.rejects(extras.grabLuckyBag({ bagId: sent.bagId, userId: outsider._id }), /Join the room/);
+  const grabs = await Promise.allSettled(guests.map((g) => extras.grabLuckyBag({ bagId: sent.bagId, userId: g._id })));
+  const ok = grabs.filter((g) => g.status === "fulfilled");
+  assert.equal(ok.length, 2);
+  assert.equal(ok.reduce((s, g) => s + g.value.coins, 0), 1000);
+  await assert.rejects(extras.grabLuckyBag({ bagId: sent.bagId, userId: ok.length && guests[grabs.indexOf(ok[0])]._id }), /already opened/);
+
+  //an unopened bag returns everything to the sender after it expires
+  const second = await extras.sendLuckyBag({ roomId: room._id, userId: owner._id, total: 300, count: 3, requestId: "b2" });
+  await extras.grabLuckyBag({ bagId: second.bagId, userId: guests[0]._id });
+  await LuckyBag.updateOne({ _id: second.bagId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+  const leftover = (await LuckyBag.findById(second.bagId).lean()).amounts.reduce((s, x) => s + x, 0);
+  await extras.refundExpiredBags();
+  await extras.refundExpiredBags();
+  assert.equal((await coinsOf(owner)).coin, 3700 + leftover);
+});
+
+test("room games: results come from the server and stay in range", () => {
+  for (let i = 0; i < 50; i++) {
+    const dice = extras.playGame({ game: "dice" }).result;
+    assert.ok(dice >= 1 && dice <= 6);
+    const num = extras.playGame({ game: "number" }).result;
+    assert.ok(num >= 0 && num <= 99);
+    const rps = extras.playGame({ game: "rps", pick: "rock" });
+    assert.equal(rps.result, "rock");
+    assert.equal(rps.outcome, rps.house === "rock" ? "draw" : rps.house === "scissors" ? "win" : "lose");
+  }
+  assert.throws(() => extras.playGame({ game: "ludo" }), /Unknown game/);
+});
+
+test("mic PK: gifts to either side raise its score", async () => {
+  const [o, a, b] = await Promise.all([user("PkO"), user("PkA"), user("PkB")]);
+  const room = await VoiceRoom.create({
+    roomId: "7000002",
+    ownerId: o._id,
+    channel: "pk-room",
+    seats: [
+      { index: 0, userId: a._id, agoraUid: 1 },
+      { index: 1, userId: b._id, agoraUid: 2 },
+      { index: 2, userId: null },
+    ],
+  });
+  await assert.rejects(extras.startPk({ room, aUserId: a._id, bUserId: o._id }), /on a mic/);
+  await extras.startPk({ room, aUserId: a._id, bUserId: b._id, minutes: 1 });
+  await extras.addPkScore(room._id, a._id, 300);
+  await extras.addPkScore(room._id, b._id, 100);
+  const pk = extras.pkState(await VoiceRoom.findById(room._id).lean());
+  assert.deepEqual([pk.aScore, pk.bScore], [300, 100]);
+  await extras.finishPk(room._id);
+  const end = emitted.find((e) => e.event === "voiceRoomPkEnd");
+  assert.equal(end.data.winner, String(a._id));
+  assert.equal(extras.pkState(await VoiceRoom.findById(room._id).lean()), null);
+});

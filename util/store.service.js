@@ -4,30 +4,46 @@ const StoreItem = require("../models/storeItem.model");
 const Inventory = require("../models/inventory.model");
 const User = require("../models/user.model");
 const coin = require("./coin.service");
-const { HISTORY_TYPE, STORE_CATEGORIES } = require("../types/constant");
+const { HISTORY_TYPE, WEARABLE_CATEGORIES } = require("../types/constant");
 
 class StoreError extends Error {}
 
 const DAY = 24 * 3600 * 1000;
 const emptyEquip = { itemId: null, name: "", image: "", animation: "" };
 
-//rebuilds User.equipped from the bag (only unexpired, equipped items count)
+//rebuilds User.equipped (and the special ID in use) from the bag; only unexpired, equipped items count
 const syncEquipped = async (userId) => {
   const now = new Date();
   const rows = await Inventory.find({ userId, isEquipped: true, expiresAt: { $gt: now } }).populate("itemId", "name image animation").lean();
-  const equipped = Object.fromEntries(STORE_CATEGORIES.map((c) => [c, { ...emptyEquip }]));
+  const equipped = Object.fromEntries(WEARABLE_CATEGORIES.map((c) => [c, { ...emptyEquip }]));
+  let specialId = "";
   for (const r of rows) {
-    if (r.itemId) equipped[r.category] = { itemId: r.itemId._id, name: r.itemId.name, image: r.itemId.image, animation: r.itemId.animation };
+    if (!r.itemId) continue;
+    if (r.category === "special_id") specialId = r.itemId.name;
+    else equipped[r.category] = { itemId: r.itemId._id, name: r.itemId.name, image: r.itemId.image, animation: r.itemId.animation };
   }
-  await User.updateOne({ _id: userId }, { $set: { equipped } });
+  await User.updateOne({ _id: userId }, { $set: { equipped, specialId } });
   return equipped;
+};
+
+//a special ID belongs to one person at a time and can never copy someone's normal ID
+const specialIdTakenBy = async (item, ownerId) => {
+  const holder = await Inventory.findOne({ itemId: item._id, expiresAt: { $gt: new Date() }, userId: { $ne: ownerId } }).select("userId").lean();
+  if (holder) return "This special ID already belongs to someone.";
+  if (await User.exists({ _id: { $ne: ownerId }, $or: [{ uniqueId: item.name }, { specialId: item.name }] })) return "This ID is already used by another account.";
+  return null;
 };
 
 const listItems = async ({ category, onlyActive = true }) => {
   const filter = {};
   if (onlyActive) filter.isActive = true;
   if (category) filter.category = category;
-  return StoreItem.find(filter).sort({ isFeatured: -1, sort: 1, price: 1 }).lean();
+  const items = await StoreItem.find(filter).sort({ isFeatured: -1, sort: 1, price: 1 }).lean();
+  //special IDs someone already owns are shown as taken
+  const ids = items.filter((i) => i.category === "special_id").map((i) => i._id);
+  if (!ids.length) return items;
+  const taken = new Set((await Inventory.distinct("itemId", { itemId: { $in: ids }, expiresAt: { $gt: new Date() } })).map(String));
+  return items.map((i) => (i.category === "special_id" ? { ...i, isTaken: taken.has(String(i._id)) } : i));
 };
 
 /**
@@ -46,6 +62,10 @@ const purchase = async ({ userId, itemId, requestId, receiverId }) => {
   if (!buyer || buyer.isBlock) throw new StoreError("User not allowed.");
   if (!owner || owner.isBlock) throw new StoreError("Receiver not found.");
   if (item.vipOnly && !owner.isVip) throw new StoreError("This item is for VIP members only.");
+  if (item.category === "special_id") {
+    const reason = await specialIdTakenBy(item, ownerId);
+    if (reason) throw new StoreError(reason);
+  }
 
   let paid;
   try {

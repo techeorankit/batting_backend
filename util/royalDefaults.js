@@ -1,5 +1,7 @@
 const MembershipTier = require("../models/membershipTier.model");
 const Medal = require("../models/medal.model");
+const StoreItem = require("../models/storeItem.model");
+const User = require("../models/user.model");
 
 const NOBLE_PRIVILEGES = ["Nameplate", "Noble medal", "Exclusive list", "Special mini card", "Top on the active user list", "Exclusive mic sound wave"];
 
@@ -29,6 +31,12 @@ const MEDALS = [
   { name: "Popular", category: "activity", metric: "followers", threshold: 50, sort: 3 },
 ];
 
+//Mall special IDs (the app draws the ID plate; the price follows how "pretty" the number is)
+const SPECIAL_IDS = [
+  ["8888", 2000000], ["6666", 1500000], ["9999", 1500000], ["5201314", 1314000], ["888888", 999000], ["666666", 888000],
+  ["999999", 888000], ["168168", 520000], ["520520", 520000], ["123456", 300000], ["100000", 300000], ["777777", 300000],
+];
+
 //inserts defaults only when the collections are empty (never overwrites admin changes)
 module.exports = async () => {
   if ((await MembershipTier.countDocuments()) === 0) {
@@ -37,6 +45,12 @@ module.exports = async () => {
       ...SVIP.map((t) => ({ ...t, type: "svip", durationDays: 30 })),
     ]);
     console.log("Default nobility and SVIP plans created.");
+  }
+  if (!(await StoreItem.exists({ category: "special_id" }))) {
+    const used = new Set((await User.find({ $or: [{ uniqueId: { $in: SPECIAL_IDS.map(([id]) => id) } }, { specialId: { $in: SPECIAL_IDS.map(([id]) => id) } }] }).select("uniqueId specialId").lean()).flatMap((u) => [u.uniqueId, u.specialId]));
+    const items = SPECIAL_IDS.filter(([id]) => !used.has(id)).map(([name, price], i) => ({ category: "special_id", name, price, durationDays: 30, isFeatured: i < 3, sort: i }));
+    if (items.length) await StoreItem.insertMany(items);
+    console.log(`Default special IDs created: ${items.length}`);
   }
   if ((await Medal.countDocuments()) === 0) {
     await Medal.insertMany(MEDALS);

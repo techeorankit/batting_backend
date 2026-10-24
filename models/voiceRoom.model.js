@@ -20,6 +20,17 @@ const voiceRoomSchema = new mongoose.Schema(
     ownerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     admins: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     bannedUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+    mutedUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }], //"forbidden": cannot chat in this room
+    micMode: { type: String, enum: ["free", "apply"], default: "free" }, //apply: members ask, moderators approve
+    themeImage: { type: String, default: "" }, //owner's own background (theme "custom")
+    //mic PK between two seated users: gifts they receive until endsAt decide the winner
+    pk: {
+      aUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      bUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      aScore: { type: Number, default: 0 },
+      bScore: { type: Number, default: 0 },
+      endsAt: { type: Date, default: null },
+    },
 
     name: { type: String, trim: true, default: "" },
     announcement: { type: String, trim: true, default: "" },

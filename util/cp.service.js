@@ -11,7 +11,7 @@ class CpError extends Error {}
 const nameOf = async (userId) => (await User.findById(userId).select("name").lean())?.name || "Someone";
 
 
-const USER_FIELDS = "_id name image uniqueId gender displayRoles";
+const USER_FIELDS = "_id name image uniqueId specialId gender displayRoles";
 const { getConfig } = require("./royalConfig");
 
 const inviteCost = async () => Math.max(0, Number((await getConfig()).cpInviteCoins || 0));

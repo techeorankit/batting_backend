@@ -48,8 +48,18 @@ exports.createVoiceRoom = async (req, res) => {
 
     if (room) {
       if (room.isSuspended) return res.status(200).json({ status: false, message: "Your room is suspended by the admin." });
+      //re-opening the one room a user owns: only the fields that were sent change (cover, password, theme stay)
+      const sent = req.body || {};
+      for (const [key, field] of [["announcement", "announcement"], ["welcomeMessage", "welcomeMessage"], ["category", "category"], ["language", "language"], ["coverImage", "coverImage"]]) {
+        if (sent[key] === undefined) delete update[field];
+      }
+      if (sent.name === undefined) delete update.name;
+      if (password === undefined) {
+        delete update.isPasswordProtected;
+        delete update.passwordHash;
+      }
       Object.assign(room, update);
-      if (room.seatCount !== seatCount && room.participantCount === 0) {
+      if (req.body?.seatCount !== undefined && room.seatCount !== seatCount && room.participantCount === 0) {
         room.seatCount = seatCount;
         room.seats = svc.emptySeats(seatCount);
       }
@@ -249,6 +259,17 @@ exports.leaveVoiceRoom = async (req, res) => {
   }
 };
 
+//new mic layout: people keep their seat when it still exists, others move to a free seat (or the audience)
+const resizeSeats = (seats, count) => {
+  const plain = seats.map((s) => (typeof s.toObject === "function" ? s.toObject() : { ...s }));
+  const next = svc.emptySeats(count).map((empty) => plain.find((s) => s.index === empty.index) || empty);
+  for (const seat of plain.filter((s) => s.index >= count && s.userId)) {
+    const free = next.find((s) => !s.userId && !s.isLocked);
+    if (free) Object.assign(free, { userId: seat.userId, agoraUid: seat.agoraUid, isMuted: seat.isMuted, isSelfMuted: seat.isSelfMuted });
+  }
+  return next;
+};
+
 //owner/admin edits; only the owner can change the password
 exports.updateVoiceRoom = async (req, res) => {
   try {
@@ -259,7 +280,17 @@ exports.updateVoiceRoom = async (req, res) => {
     const role = svc.roleOf(room, userId);
     if (role === VOICE_ROOM_ROLE.MEMBER) return res.status(200).json({ status: false, message: "Only the room owner or admins can edit the room." });
 
-    const { name, announcement, welcomeMessage, coverImage, category, theme, password, removePassword } = req.body;
+    const { name, announcement, welcomeMessage, coverImage, category, theme, themeImage, micMode, password, removePassword } = req.body;
+    if (req.body.seatCount !== undefined) {
+      const seatCount = Number(req.body.seatCount);
+      if (!VOICE_ROOM_SEAT_COUNTS.includes(seatCount)) return res.status(200).json({ status: false, message: `seatCount must be one of ${VOICE_ROOM_SEAT_COUNTS.join(", ")}.` });
+      if (room.mode !== "video" && seatCount !== room.seatCount) {
+        room.seats = resizeSeats(room.seats, seatCount);
+        room.seatCount = seatCount;
+      }
+    }
+    if (themeImage !== undefined) room.themeImage = cleanText(themeImage, 500);
+    if (micMode !== undefined) room.micMode = micMode === "apply" ? "apply" : "free";
     if (name !== undefined) room.name = cleanText(name, MAX_TEXT.name) || room.name;
     if (announcement !== undefined) room.announcement = cleanText(announcement, MAX_TEXT.announcement);
     if (welcomeMessage !== undefined) room.welcomeMessage = cleanText(welcomeMessage, MAX_TEXT.welcomeMessage);
@@ -296,6 +327,9 @@ exports.setVoiceRoomAdmin = async (req, res) => {
     if (svc.roleOf(room, req.user.userId) !== VOICE_ROOM_ROLE.OWNER) return res.status(200).json({ status: false, message: "Only the owner can manage admins." });
     if (String(targetUserId) === String(room.ownerId)) return res.status(200).json({ status: false, message: "The owner is already in charge." });
 
+    if (isAdmin && (room.admins || []).length >= 20 && !room.admins.some((a) => String(a) === String(targetUserId))) {
+      return res.status(200).json({ status: false, message: "A room can have up to 20 admins." });
+    }
     const update = isAdmin ? { $addToSet: { admins: targetUserId } } : { $pull: { admins: new mongoose.Types.ObjectId(targetUserId) } };
     await VoiceRoom.updateOne({ _id: room._id }, update);
     const state = await svc.broadcastState(room._id);

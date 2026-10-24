@@ -6,6 +6,9 @@ const momentSvc = require("../../util/moment.service");
 const familySvc = require("../../util/family.service");
 const cpSvc = require("../../util/cp.service");
 const cpRankSvc = require("../../util/cpRank.service");
+const referralSvc = require("../../util/referral.service");
+const sellerSvc = require("../../util/seller.service");
+const starSvc = require("../../util/weeklyStar.service");
 const Announcement = require("../../models/announcement.model");
 const economySvc = require("../../util/economy.service");
 const bdSvc = require("../../util/bd.service");
@@ -20,7 +23,7 @@ const removeUploads = (req) => {
   list.forEach((f) => deleteFile(f));
 };
 
-const KNOWN_ERRORS = [economySvc.EconomyError, bdSvc.BdError, complaintSvc.ComplaintError, storeSvc.StoreError, membershipSvc.MembershipError, medalSvc.MedalError, socialSvc.SocialError, momentSvc.MomentError, familySvc.FamilyError, cpSvc.CpError, cpRankSvc.CpRankError];
+const KNOWN_ERRORS = [economySvc.EconomyError, bdSvc.BdError, complaintSvc.ComplaintError, storeSvc.StoreError, membershipSvc.MembershipError, medalSvc.MedalError, socialSvc.SocialError, momentSvc.MomentError, familySvc.FamilyError, cpSvc.CpError, cpRankSvc.CpRankError, referralSvc.ReferralError, sellerSvc.SellerError, starSvc.StarError];
 
 const page = (q) => ({ start: Math.max(1, parseInt(q.start) || 1), limit: Math.min(50, Math.max(1, parseInt(q.limit) || 20)) });
 
@@ -166,3 +169,22 @@ exports.cpRanking = handle("cpRanking", () => cpSvc.ranking(20));
 
 //CP Rank screen: ?tab=week|cumulative|history|bless
 exports.cpRank = handle("cpRank", (req) => cpRankSvc.board({ tab: String(req.query.tab || "week"), limit: req.query.limit }));
+
+// ───────── Invite & earn ─────────
+exports.referral = handle("referral", (req) => referralSvc.summary(me(req)));
+exports.referralApply = handle("referralApply", async (req) => {
+  const r = await referralSvc.apply({ userId: me(req), code: req.body?.code });
+  return { __message: `Invite code applied. ${r.inviter.name || "Your friend"} got ${r.coins} coins!`, data: r };
+});
+
+// ───────── Coin seller ─────────
+exports.sellerInfo = handle("sellerInfo", (req) => sellerSvc.info(me(req)));
+exports.sellerTransfer = handle("sellerTransfer", async (req) => {
+  const b = req.body || {};
+  const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, source: b.source === "trade" ? "trade" : "balance", requestId: b.requestId, note: b.note });
+  return { __message: r.duplicate ? "Already processed." : `Sent ${r.coins} coins to ${r.target.name || "the user"}.`, data: r };
+});
+exports.sellerRecords = handle("sellerRecords", (req) => sellerSvc.records({ userId: me(req), type: req.query.type === "in" ? "in" : "out", ...page(req.query) }));
+
+// ───────── Weekly Star ─────────
+exports.weeklyStar = handle("weeklyStar", (req) => starSvc.board({ tab: String(req.query.tab || "this") }));

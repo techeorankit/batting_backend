@@ -87,4 +87,16 @@ route.post("/cp/end", ...guard, C.cpEnd);
 route.get("/cp/ranking", ...guard, C.cpRanking);
 route.get("/cp/rank", ...guard, C.cpRank);
 
+//Invite & earn
+route.get("/referral", ...guard, C.referral);
+route.post("/referral/apply", ...guard, C.referralApply);
+
+//Coin seller management
+route.get("/seller/info", ...guard, C.sellerInfo);
+route.post("/seller/transfer", ...guard, C.sellerTransfer);
+route.get("/seller/records", ...guard, C.sellerRecords);
+
+//Weekly Star
+route.get("/star", ...guard, C.weeklyStar);
+
 module.exports = route;

@@ -5,6 +5,7 @@ const User = require("../models/user.model");
 const VoiceRoom = require("../models/voiceRoom.model");
 const VoiceRoomMember = require("../models/voiceRoomMember.model");
 const svc = require("../util/voiceRoom.service");
+const extras = require("../util/roomExtras.service");
 const { VOICE_ROOM_ROLE } = require("../types/constant");
 
 const parse = (data) => {
@@ -17,6 +18,15 @@ const parse = (data) => {
 };
 
 const MESSAGE_INTERVAL_MS = 700;
+const GAME_INTERVAL_MS = 2500;
+
+//per-socket rate limit; returns false while the previous call is too recent
+const throttle = (socket, key, ms) => {
+  const now = Date.now();
+  if (socket.data[key] && now - socket.data[key] < ms) return false;
+  socket.data[key] = now;
+  return true;
+};
 
 const hasPerk = async (userId, perk) => Boolean(await User.exists({ _id: userId, perks: perk }));
 
@@ -100,6 +110,7 @@ module.exports = (socket) => {
       const seat = ctx.room.seats.find((s) => s.index === seatIndex);
       if (!seat) return fail("Invalid seat.");
       if (seat.isLocked && ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("This seat is locked.");
+      if (ctx.room.micMode === "apply" && ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Mic is in apply mode. Request the mic and wait for approval.");
 
       //owner/admin may sit on a locked seat; unlock it for them first
       if (seat.isLocked) await VoiceRoom.updateOne({ _id: ctx.room._id, "seats.index": seatIndex }, { $set: { "seats.$.isLocked": false } });
@@ -150,6 +161,11 @@ module.exports = (socket) => {
       if (ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Only the owner or admins can manage seats.");
 
       const { seatIndex, action } = parse(data);
+      //"Lock all" / "Unlock all": every empty seat (people already on a mic stay there)
+      if (action === "lockAll" || action === "unlockAll") {
+        await VoiceRoom.updateOne({ _id: ctx.room._id }, { $set: { "seats.$[s].isLocked": action === "lockAll" } }, { arrayFilters: [{ "s.userId": null }] });
+        return void (await svc.broadcastState(ctx.room._id));
+      }
       const seat = ctx.room.seats.find((s) => s.index === Number(seatIndex));
       if (!seat) return fail("Invalid seat.");
 
@@ -254,8 +270,64 @@ module.exports = (socket) => {
 
     const text = String(parse(data).text || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 300);
     if (!text) return;
+    if (await extras.isMuted(ctx.roomObjectId, ctx.userId)) return fail("You are forbidden to chat in this room.");
     io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomMessage", { type: "text", text, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: now });
     if (ctx.isDemo) require("../util/voiceRoomDemo").react(ctx.roomObjectId, "message", ctx.name);
+  });
+
+  //animated sticker shown above the sender (and in the chat)
+  socket.on("voiceSticker", async (data) => {
+    try {
+      const ctx = socket.data.voice;
+      if (!ctx || !throttle(socket, "voiceLastStickerAt", 1500)) return;
+      const sticker = extras.stickerById(String(parse(data).stickerId || ""));
+      if (!sticker) return fail("Sticker not found.");
+      if (await extras.isMuted(ctx.roomObjectId, ctx.userId)) return fail("You are forbidden to chat in this room.");
+      io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomSticker", { sticker, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: Date.now() });
+    } catch (error) {
+      console.error("voiceSticker", error?.message);
+    }
+  });
+
+  //dice / rock-paper-scissors / lucky number: rolled on the server, shown to the whole room
+  socket.on("voiceGame", async (data) => {
+    try {
+      const ctx = socket.data.voice;
+      if (!ctx) return;
+      if (!throttle(socket, "voiceLastGameAt", GAME_INTERVAL_MS)) return fail("Please wait a moment.");
+      const { game, pick } = parse(data);
+      const result = extras.playGame({ game: String(game || ""), pick: String(pick || "") });
+      io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomGame", { ...result, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: Date.now() });
+    } catch (error) {
+      if (error instanceof extras.RoomError) return fail(error.message);
+      console.error("voiceGame", error?.message);
+    }
+  });
+
+  //mic PK: owner/admin picks two seated users; gifts they receive are the score
+  socket.on("voicePkStart", async (data) => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      if (ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Only the owner or admins can start a PK.");
+      const { aUserId, bUserId, minutes } = parse(data);
+      await extras.startPk({ room: ctx.room, aUserId, bUserId, minutes });
+    } catch (error) {
+      if (error instanceof extras.RoomError) return fail(error.message);
+      console.error("voicePkStart", error?.message);
+      fail("Could not start the PK.");
+    }
+  });
+
+  socket.on("voicePkEnd", async () => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      if (ctx.role === VOICE_ROOM_ROLE.MEMBER) return fail("Only the owner or admins can end a PK.");
+      await extras.finishPk(ctx.room._id);
+    } catch (error) {
+      console.error("voicePkEnd", error?.message);
+    }
   });
 
   socket.on("voiceGift", async (data) => {
@@ -276,6 +348,10 @@ module.exports = (socket) => {
         at: Date.now(),
       });
       if (ctx.room.isDemo) require("../util/voiceRoomDemo").react(ctx.room._id, "gift", ctx.name, result.receiver._id);
+      if (ctx.room.pk?.endsAt) {
+        const pk = extras.pkState(await VoiceRoom.findById(ctx.room._id).select("pk").lean());
+        if (pk) io.in(svc.socketRoom(ctx.room._id)).emit("voiceRoomPk", pk);
+      }
     } catch (error) {
       if (error instanceof svc.VoiceGiftError) return socket.emit("voiceGiftAck", { requestId, error: error.message });
       console.error("voiceGift", error?.message);

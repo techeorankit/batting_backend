@@ -209,13 +209,18 @@ const BdApplication = require("../../models/bdApplication.model");
 const Agency = require("../../models/agency.model");
 const bdSvc = require("../../util/bd.service");
 
-const CONFIG_NUMBERS = ["giftDiamondPercent", "coinsPerDiamond", "minExchangeDiamonds", "familyCreateCoins", "cpInviteCoins", "bdCommissionPercent", "wheelDailySpins"];
-const CONFIG_STRINGS = ["ownerWhatsapp", "ownerEmail", "ownerTelegram", "ownerNote", "bdApplyNote", "cpRules"];
+const CONFIG_NUMBERS = ["giftDiamondPercent", "coinsPerDiamond", "minExchangeDiamonds", "familyCreateCoins", "cpInviteCoins", "bdCommissionPercent", "wheelDailySpins", "referralCoins", "referralWindowDays"];
+const CONFIG_STRINGS = ["ownerWhatsapp", "ownerEmail", "ownerTelegram", "ownerNote", "bdApplyNote", "cpRules", "starRules"];
+const Gift = require("../../models/gift.model");
 
 //settings plus the Mall items that can be chosen as CP weekly rewards (sold or reward-only)
 exports.getSettings = wrap("getSettings", async (req, res) => {
-  const [config, cpItemOptions] = await Promise.all([getConfig(), StoreItem.find({}).sort({ category: 1, sort: 1, name: 1 }).select("_id name image category isActive").lean()]);
-  return res.status(200).json({ status: true, message: "Success", data: { ...config, cpItemOptions } });
+  const [config, cpItemOptions, giftOptions] = await Promise.all([
+    getConfig(),
+    StoreItem.find({ category: { $ne: "special_id" } }).sort({ category: 1, sort: 1, name: 1 }).select("_id name image category isActive").lean(),
+    Gift.find({ isDelete: false }).sort({ coin: 1 }).select("_id image coin type filename").lean(),
+  ]);
+  return res.status(200).json({ status: true, message: "Success", data: { ...config, cpItemOptions, giftOptions } });
 });
 
 exports.updateSettings = wrap("updateSettings", async (req, res) => {
@@ -241,9 +246,39 @@ exports.updateSettings = wrap("updateSettings", async (req, res) => {
     }
     set.cpRewards = rows;
   }
+  if (Array.isArray(req.body?.starRewards)) {
+    const rows = [];
+    for (const r of req.body.starRewards) {
+      const rank = Number(r?.rank);
+      if (![1, 2, 3].includes(rank) || !["giving", "receiving"].includes(r?.list)) return fail(res, "Weekly Star rewards need a place 1-3 and a list.");
+      const items = (Array.isArray(r.items) ? r.items : []).map(String).filter((id) => mongoose.Types.ObjectId.isValid(id));
+      if (items.length > 8) return fail(res, "At most 8 items per Weekly Star reward.");
+      if ((await StoreItem.countDocuments({ _id: { $in: items } })) !== new Set(items).size) return fail(res, "A Weekly Star reward item no longer exists.");
+      rows.push({ list: r.list, rank, items: [...new Set(items)], days: Math.min(365, Math.max(1, Math.round(Number(r.days) || 7))), coins: Math.max(0, Math.round(Number(r.coins) || 0)) });
+    }
+    set.starRewards = rows;
+  }
+  if (Array.isArray(req.body?.starGiftIds)) {
+    const ids = [...new Set(req.body.starGiftIds.map(String).filter((id) => mongoose.Types.ObjectId.isValid(id)))];
+    if (ids.length > 2) return fail(res, "Choose up to 2 star gifts.");
+    if ((await Gift.countDocuments({ _id: { $in: ids }, isDelete: false })) !== ids.length) return fail(res, "A star gift no longer exists.");
+    set.starGiftIds = ids;
+  }
+  if (set.referralCoins !== undefined && (set.referralCoins < 0 || set.referralCoins > 1000000)) return fail(res, "Invite reward must be 0 to 1,000,000 coins.");
+  if (set.referralWindowDays !== undefined && (set.referralWindowDays < 1 || set.referralWindowDays > 365)) return fail(res, "Invite code window must be 1 to 365 days.");
   for (const [k, v] of Object.entries(set)) if (typeof v === "number" && !Number.isFinite(v)) return fail(res, `${k} must be a number.`);
   const doc = await updateConfig(set);
   require("../../util/cpRank.service").clearCache();
+  const starSvc = require("../../util/weeklyStar.service");
+  //new star gifts apply to the running week straight away (finished weeks keep theirs)
+  if (set.starGiftIds) {
+    const StarWeekResult = require("../../models/starWeekResult.model");
+    const { start } = require("../../util/cpRank.service").weekRange();
+    if (set.starGiftIds.length === 2) await StarWeekResult.updateOne({ weekStart: start, settledAt: null }, { $set: { giftIds: set.starGiftIds } });
+    else await StarWeekResult.deleteOne({ weekStart: start, settledAt: null });
+    await starSvc.weekDoc(start);
+  }
+  starSvc.clearCache();
   await roleSvc.audit(roleSvc.actorOf(req), "settings.update", "RoyalConfig", doc._id, { changed: Object.keys(set) }, req.ip);
   return res.status(200).json({ status: true, message: "Settings saved.", data: doc });
 });
@@ -305,4 +340,23 @@ exports.assignAgencyBd = wrap("assignAgencyBd", async (req, res) => {
   }
   await roleSvc.audit(roleSvc.actorOf(req), "agency.assignBd", "Agency", req.body.agencyId, { bdUserId }, req.ip);
   return res.status(200).json({ status: true, message: bdUserId ? "BD assigned." : "BD removed." });
+});
+
+// ───────── Coin sellers ─────────
+const sellerSvc = require("../../util/seller.service");
+
+exports.listSellers = wrap("listSellers", async (req, res) => {
+  return res.status(200).json({ status: true, message: "Success", data: await sellerSvc.sellers() });
+});
+
+//add (positive) or take back (negative) coins of a super seller's trade account
+exports.adjustSellerTrade = wrap("adjustSellerTrade", async (req, res) => {
+  try {
+    const r = await sellerSvc.adjustTrade({ userId: req.body?.userId, amount: req.body?.amount, note: req.body?.note });
+    await roleSvc.audit(roleSvc.actorOf(req), "seller.trade", "User", req.body?.userId, { amount: Number(req.body?.amount), note: String(req.body?.note || "") }, req.ip);
+    return res.status(200).json({ status: true, message: "Trade account updated.", data: r });
+  } catch (error) {
+    if (error instanceof sellerSvc.SellerError) return fail(res, error.message);
+    throw error;
+  }
 });

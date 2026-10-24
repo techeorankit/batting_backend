@@ -12,7 +12,7 @@ class MomentError extends Error {}
 const nameOf = async (userId) => (await User.findById(userId).select("name").lean())?.name || "Someone";
 
 
-const AUTHOR_FIELDS = "_id name image uniqueId gender displayRoles isVip svipLevel nobilityLevel wealth charm equipped";
+const AUTHOR_FIELDS = "_id name image uniqueId specialId gender displayRoles isVip svipLevel nobilityLevel wealth charm equipped";
 const MAX_TEXT = 1000;
 const MAX_IMAGES = 9;
 const HIDE_AFTER_REPORTS = 5; //auto-hide pending admin review

@@ -1,6 +1,24 @@
 const mongoose = require("mongoose");
 
 //Single document with the economy / contact / game settings of the royal features (edited in the admin panel)
+//Weekly Star rewards: per list (giving = supporters, receiving = charm) and place 1-3
+const starRewardSchema = new mongoose.Schema(
+  {
+    list: { type: String, enum: ["giving", "receiving"], required: true },
+    rank: { type: Number, min: 1, max: 3, required: true },
+    items: [{ type: mongoose.Schema.Types.ObjectId, ref: "StoreItem" }],
+    days: { type: Number, min: 1, max: 365, default: 7 },
+    coins: { type: Number, min: 0, default: 0 },
+  },
+  { _id: false },
+);
+
+//party-room background a room owner can pick
+const roomThemeSchema = new mongoose.Schema(
+  { key: { type: String, required: true }, name: { type: String, default: "" }, image: { type: String, default: "" }, isActive: { type: Boolean, default: true } },
+  { _id: false },
+);
+
 //weekly CP rewards: per place (1-3) and role (recipient = invitee, originator = inviter)
 const cpRewardSchema = new mongoose.Schema(
   {
@@ -39,6 +57,12 @@ const royalConfigSchema = new mongoose.Schema(
     //Lucky wheel (free daily spins; no coins are staked)
     cpRewards: { type: [cpRewardSchema], default: [] }, //filled with defaults by util/cpRank.service ensureDefaults
     cpRules: { type: String, trim: true, default: "" },
+    starGiftIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Gift" }], //this week's two star gifts (empty: picked automatically)
+    starRewards: { type: [starRewardSchema], default: [] },
+    starRules: { type: String, trim: true, default: "" },
+    referralCoins: { type: Number, min: 0, default: 1000 }, //paid to the inviter per new account
+    referralWindowDays: { type: Number, min: 1, max: 90, default: 7 }, //how long after sign-up a code can be entered
+    roomThemes: { type: [roomThemeSchema], default: [] },
     wheelEnabled: { type: Boolean, default: true },
     wheelDailySpins: { type: Number, min: 0, max: 20, default: 1 },
     wheelPrizes: {

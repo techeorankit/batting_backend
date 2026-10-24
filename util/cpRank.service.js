@@ -19,7 +19,7 @@ const { HISTORY_TYPE } = require("../types/constant");
 const TZ = "Asia/Kolkata";
 const DAY = 24 * 3600 * 1000;
 const GIFT_TYPES = [HISTORY_TYPE.GIFT_IN_LIVE, HISTORY_TYPE.GIFT_IN_VIDEO_CALL, HISTORY_TYPE.GIFT_IN_CHAT, HISTORY_TYPE.GIFT_IN_VOICE_ROOM];
-const USER_FIELDS = "_id name image uniqueId gender countryFlagImage displayRoles perks wealth charm";
+const USER_FIELDS = "_id name image uniqueId specialId gender countryFlagImage displayRoles perks wealth charm";
 const CACHE_MS = 60 * 1000;
 
 class CpRankError extends Error {}

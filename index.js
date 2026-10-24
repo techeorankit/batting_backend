@@ -89,6 +89,21 @@ async function startServer() {
   cpRank.ensureDefaults().then(settleCp).catch((error) => console.error("CP defaults failed:", error?.message));
   cron.schedule("10 0 * * 1", settleCp, { timezone: "Asia/Kolkata" });
 
+  //Weekly Star: same pattern, Monday 00:15 IST
+  const weeklyStar = require("./util/weeklyStar.service");
+  const settleStar = () =>
+    weeklyStar
+      .settleLastWeek()
+      .then((r) => !r.alreadySettled && console.log(`Weekly Star settled: ${r.giving} supporters, ${r.receiving} charm`))
+      .catch((error) => console.error("Weekly Star settle failed:", error?.message));
+  weeklyStar.ensureDefaults().then(settleStar).catch((error) => console.error("Weekly Star defaults failed:", error?.message));
+  cron.schedule("15 0 * * 1", settleStar, { timezone: "Asia/Kolkata" });
+
+  //party rooms: theme / sticker art, and lucky bags that expired with coins left go back to the sender
+  const roomExtras = require("./util/roomExtras.service");
+  roomExtras.ensureDefaults().catch((error) => console.error("room defaults failed:", error?.message));
+  cron.schedule("* * * * *", () => roomExtras.refundExpiredBags().catch((error) => console.error("lucky bag refund failed:", error?.message)));
+
   app.use("/storage", express.static(path.join(__dirname, "storage")));
 
   db.on("error", () => {

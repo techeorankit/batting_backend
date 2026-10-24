@@ -42,6 +42,14 @@ exports.HISTORY_TYPE = {
   DIAMOND_EXCHANGE: 22,
   LUCKY_WHEEL: 23,
   CP_WEEKLY_REWARD: 24,
+  REFERRAL_REWARD: 25,
+  SELLER_TRANSFER_OUT: 26, //coin seller -> customer
+  SELLER_TRANSFER_IN: 27, //customer receives from a coin seller
+  SELLER_TRADE_ADMIN: 28, //admin adds / removes a super seller's trade coins
+  STAR_WEEKLY_REWARD: 29,
+  LUCKY_BAG_SEND: 30,
+  LUCKY_BAG_GRAB: 31,
+  LUCKY_BAG_REFUND: 32,
 };
 
 exports.MESSAGE_TYPE = {
@@ -82,7 +90,8 @@ exports.STATUS_OF_REPORT = {
   SOLVED: 2,
 };
 
-exports.VOICE_ROOM_SEAT_COUNTS = [8, 12, 16];
+//mic layouts: 10 (2+4+4), 12 (4x3), 15 (5x3), 20 (5x4); 8 and 16 kept for older rooms
+exports.VOICE_ROOM_SEAT_COUNTS = [8, 10, 12, 15, 16, 20];
 
 exports.VOICE_ROOM_ROLE = {
   OWNER: "owner",
@@ -90,7 +99,9 @@ exports.VOICE_ROOM_ROLE = {
   MEMBER: "member",
 };
 
-exports.STORE_CATEGORIES = ["frame", "vehicle", "entry", "bubble", "headwear"];
+exports.STORE_CATEGORIES = ["frame", "vehicle", "entry", "bubble", "headwear", "special_id"];
+//categories worn on the avatar / in rooms (special_id is shown as the user's ID instead)
+exports.WEARABLE_CATEGORIES = ["frame", "vehicle", "entry", "bubble", "headwear"];
 
 exports.MEMBERSHIP_TYPES = ["svip", "nobility"];
 

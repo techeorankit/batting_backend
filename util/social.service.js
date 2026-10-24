@@ -12,7 +12,7 @@ const { HISTORY_TYPE } = require("../types/constant");
 class SocialError extends Error {}
 
 const PUBLIC_FIELDS =
-  "_id name image uniqueId gender age country countryFlagImage bio selfIntro isVip isHost hostId wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName familyId cpPartnerId honorTitle isOnline createdAt";
+  "_id name image uniqueId specialId gender age country countryFlagImage bio selfIntro isVip isHost hostId wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName familyId cpPartnerId honorTitle isOnline createdAt";
 
 const oid = (id) => new mongoose.Types.ObjectId(String(id));
 
@@ -81,7 +81,7 @@ const supporters = async (userId) => {
     { $sort: { coins: -1 } },
     { $limit: 3 },
   ]);
-  const users = await User.find({ _id: { $in: rows.map((r) => r._id) } }).select("_id name image uniqueId displayRoles").lean();
+  const users = await User.find({ _id: { $in: rows.map((r) => r._id) } }).select("_id name image uniqueId specialId displayRoles").lean();
   const byId = new Map(users.map((u) => [String(u._id), u]));
   return rows.map((r) => byId.get(String(r._id)) && { ...byId.get(String(r._id)), coins: r.coins }).filter(Boolean);
 };
@@ -134,7 +134,7 @@ const profile = async ({ viewerId, userId }) => {
   let cpPartner = null;
   if (cp) {
     const partnerId = String(cp.inviterId) === String(userId) ? cp.inviteeId : cp.inviterId;
-    cpPartner = await User.findById(partnerId).select("_id name image uniqueId").lean();
+    cpPartner = await User.findById(partnerId).select("_id name image uniqueId specialId").lean();
   }
 
   return {
@@ -148,14 +148,22 @@ const profile = async ({ viewerId, userId }) => {
     garage: items,
     isSelf,
     isFollowing: Boolean(iFollow),
+    //withdrawal is offered to hosts that belong to an agency (shown on their own profile only)
+    canWithdraw: isSelf ? await canWithdraw(user) : false,
   };
 };
 
-//exact lookup by public ID (used to pick a gift / CP receiver)
+const canWithdraw = async (user) => {
+  if (!user?.isHost || !user.hostId) return false;
+  const Host = require("../models/host.model");
+  return Boolean(await Host.exists({ _id: user.hostId, agencyId: { $ne: null } }));
+};
+
+//exact lookup by public ID (or a Mall special ID) (used to pick a gift / CP receiver)
 const findByUniqueId = async (uniqueId) => {
   const id = String(uniqueId || "").trim();
   if (!id) throw new SocialError("Enter a user ID.");
-  const user = await User.findOne({ uniqueId: id, isBlock: false }).select(PUBLIC_FIELDS).lean();
+  const user = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select(PUBLIC_FIELDS).lean();
   if (!user) throw new SocialError("No user with this ID.");
   return user;
 };
@@ -167,4 +175,4 @@ const usersWithRole = async (role, limit = 50) => {
   return User.find({ displayRoles: key, isBlock: false }).sort({ wealth: -1 }).limit(limit).select(PUBLIC_FIELDS).lean();
 };
 
-module.exports = { SocialError, PUBLIC_FIELDS, toggleFollow, counts, list, supporters, profile, findByUniqueId, usersWithRole };
+module.exports = { SocialError, PUBLIC_FIELDS, canWithdraw, toggleFollow, counts, list, supporters, profile, findByUniqueId, usersWithRole };

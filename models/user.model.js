@@ -54,6 +54,9 @@ const userSchema = new mongoose.Schema(
     honorTitle: { type: String, trim: true, default: "" },
     perks: { type: [String], default: [] }, //privilege keys from active SVIP / nobility plans (util/perks.js)
     diamonds: { type: Number, default: 0 }, //gift income of non-host users, exchangeable for coins
+    specialId: { type: String, trim: true, default: "" }, //pretty ID bought in the Mall (shown instead of uniqueId)
+    tradeCoins: { type: Number, default: 0, min: 0 }, //super coin seller stock (separate from the personal balance)
+    referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 
     isVip: { type: Boolean, default: false },
     vipPlanStartDate: { type: String, default: null },
@@ -88,5 +91,7 @@ userSchema.index({ identity: 1, loginType: 1 });
 userSchema.index({ isBlock: 1 });
 userSchema.index({ createdAt: -1 });
 userSchema.index({ displayRoles: 1 });
+userSchema.index({ specialId: 1 }, { partialFilterExpression: { specialId: { $gt: "" } } });
+userSchema.index({ referredBy: 1 }, { partialFilterExpression: { referredBy: { $type: "objectId" } } });
 
 module.exports = mongoose.model("User", userSchema);

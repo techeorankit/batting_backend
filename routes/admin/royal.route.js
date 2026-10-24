@@ -68,4 +68,8 @@ route.patch("/bd/assign", checkPermission(MODULES.BD), access, C.assignAgencyBd)
 route.get("/family/list", checkPermission(MODULES.FAMILY), access, C.listFamilies);
 route.patch("/family/disband", checkPermission(MODULES.FAMILY), access, C.disbandFamily);
 
+//Coin sellers (trade accounts of super sellers)
+route.get("/seller/list", checkPermission(MODULES.USER_ROLE), access, C.listSellers);
+route.patch("/seller/trade", checkPermission(MODULES.USER_ROLE), access, C.adjustSellerTrade);
+
 module.exports = route;

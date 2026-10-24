@@ -14,7 +14,7 @@ const generateHistoryUniqueId = require("./generateHistoryUniqueId");
 const { VOICE_ROOM_ROLE, HISTORY_TYPE } = require("../types/constant");
 
 const TOKEN_TTL_SECONDS = 24 * 3600;
-const USER_PUBLIC_FIELDS = "_id name image uniqueId gender country countryFlagImage isVip isHost wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName perks";
+const USER_PUBLIC_FIELDS = "_id name image uniqueId specialId gender country countryFlagImage isVip isHost wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName perks";
 
 //what other people see of a user in room events (entry effect, vehicle, nameplate, bubble)
 const publicLook = (u) => ({
@@ -88,6 +88,9 @@ const findRoom = (roomIdOrObjectId) => {
   return VoiceRoom.findOne({ roomId: String(roomIdOrObjectId || "") });
 };
 
+//room level grows with the coins gifted in the room: level n needs 1000*n^2 coins (max 99)
+const roomLevel = (coins) => Math.min(99, Math.floor(Math.sqrt(Math.max(0, Number(coins) || 0) / 1000)));
+
 //public room state sent to clients (no password hash, users populated)
 const getRoomState = async (roomObjectId) => {
   const room = await VoiceRoom.findById(roomObjectId).populate("ownerId", USER_PUBLIC_FIELDS).populate("seats.userId", USER_PUBLIC_FIELDS).lean();
@@ -103,6 +106,13 @@ const getRoomState = async (roomObjectId) => {
     welcomeMessage: room.welcomeMessage,
     coverImage: room.coverImage,
     theme: room.theme,
+    themeImage: room.themeImage || "",
+    //picture behind the room: the owner's own upload (theme "custom") or the chosen theme's art
+    backgroundImage: room.theme === "custom" ? room.themeImage || "" : ((await require("./royalConfig").getConfig()).roomThemes || []).find((t) => t.key === room.theme)?.image || "",
+    micMode: room.micMode || "free",
+    level: roomLevel(room.giftCoins),
+    pk: require("./roomExtras.service").pkState(room),
+    mutedUserIds: (room.mutedUserIds || []).map(String),
     category: room.category,
     country: room.country,
     language: room.language,
@@ -310,6 +320,7 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
   await Promise.all([
     require("./cp.service").addPoints(senderId, receiver._id, totalCoin),
     require("./family.service").addContribution(senderId, totalCoin),
+    require("./roomExtras.service").addPkScore(room._id, receiver._id, totalCoin),
   ]).catch((error) => console.error("gift side effects", error?.message));
 
   return { duplicate: false, gift, receiver, totalCoin, count, senderCoin: debit.coin };
@@ -326,6 +337,7 @@ module.exports = {
   verifyPassword,
   generateRoomId,
   emptySeats,
+  roomLevel,
   roleOf,
   isModerator,
   findRoom,

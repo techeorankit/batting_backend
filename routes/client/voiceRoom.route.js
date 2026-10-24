@@ -7,6 +7,9 @@ const checkAccessWithSecretKey = require("../../checkAccess");
 
 //controller
 const VoiceRoomController = require("../../controllers/client/voiceRoom.controller");
+const Extras = require("../../controllers/client/roomExtras.controller");
+const { safeUpload, handleUpload } = require("../../util/safeUpload");
+const roomImage = handleUpload(safeUpload({ allowAnimation: true, maxMb: 6 }).single("image"));
 
 //validate user's access token
 const validateUserToken = require("../../middleware/validateUserToken.middleware");
@@ -26,5 +29,16 @@ route.get("/voiceRoomGifts", ...guard, VoiceRoomController.voiceRoomGifts);
 route.get("/voiceRanking", ...guard, VoiceRoomController.voiceRanking);
 route.get("/rankings", ...guard, VoiceRoomController.rankings);
 route.get("/roleCatalogue", ...guard, VoiceRoomController.roleCatalogue);
+
+//room extras: themes, stickers, images, contribution, user management, invites, lucky bags
+route.get("/roomThemes", ...guard, Extras.themes);
+route.get("/roomStickers", ...guard, Extras.stickers);
+route.post("/roomImage", ...guard, roomImage, Extras.uploadImage);
+route.get("/roomContribution", ...guard, Extras.contribution);
+route.get("/roomUsers", ...guard, Extras.users);
+route.post("/roomManageUser", ...guard, Extras.manageUser);
+route.post("/roomInvite", ...guard, Extras.invite);
+route.post("/luckyBag/send", ...guard, Extras.luckyBagSend);
+route.post("/luckyBag/grab", ...guard, Extras.luckyBagGrab);
 
 module.exports = route;
