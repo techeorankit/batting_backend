@@ -1,6 +1,17 @@
 const mongoose = require("mongoose");
 
 //Single document with the economy / contact / game settings of the royal features (edited in the admin panel)
+//weekly CP rewards: per place (1-3) and role (recipient = invitee, originator = inviter)
+const cpRewardSchema = new mongoose.Schema(
+  {
+    rank: { type: Number, min: 1, max: 3, required: true },
+    role: { type: String, enum: ["recipient", "originator"], required: true },
+    items: [{ type: mongoose.Schema.Types.ObjectId, ref: "StoreItem" }],
+    days: { type: Number, min: 1, max: 365, default: 7 },
+    coins: { type: Number, min: 0, default: 0 },
+  },
+  { _id: false },
+);
 const prizeSchema = new mongoose.Schema({ label: { type: String, default: "" }, coins: { type: Number, min: 0, default: 0 }, weight: { type: Number, min: 0, default: 1 } }, { _id: false });
 
 const royalConfigSchema = new mongoose.Schema(
@@ -26,6 +37,8 @@ const royalConfigSchema = new mongoose.Schema(
     bdApplyNote: { type: String, trim: true, default: "" },
 
     //Lucky wheel (free daily spins; no coins are staked)
+    cpRewards: { type: [cpRewardSchema], default: [] }, //filled with defaults by util/cpRank.service ensureDefaults
+    cpRules: { type: String, trim: true, default: "" },
     wheelEnabled: { type: Boolean, default: true },
     wheelDailySpins: { type: Number, min: 0, max: 20, default: 1 },
     wheelPrizes: {

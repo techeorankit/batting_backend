@@ -85,5 +85,6 @@ route.post("/cp/invite", ...guard, C.cpInvite);
 route.post("/cp/respond", ...guard, C.cpRespond);
 route.post("/cp/end", ...guard, C.cpEnd);
 route.get("/cp/ranking", ...guard, C.cpRanking);
+route.get("/cp/rank", ...guard, C.cpRank);
 
 module.exports = route;

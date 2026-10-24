@@ -79,6 +79,16 @@ async function startServer() {
   //first start: default nobility/SVIP plans and medals (all editable in the admin panel)
   require("./util/royalDefaults")().catch((error) => console.error("royal defaults failed:", error?.message));
 
+  //weekly CP rewards: defaults once, then settle every Monday 00:10 IST (and now, if a week was missed)
+  const cpRank = require("./util/cpRank.service");
+  const settleCp = () =>
+    cpRank
+      .settleLastWeek()
+      .then((r) => !r.alreadySettled && console.log(`CP week settled: ${r.couples} couples`))
+      .catch((error) => console.error("CP week settle failed:", error?.message));
+  cpRank.ensureDefaults().then(settleCp).catch((error) => console.error("CP defaults failed:", error?.message));
+  cron.schedule("10 0 * * 1", settleCp, { timezone: "Asia/Kolkata" });
+
   app.use("/storage", express.static(path.join(__dirname, "storage")));
 
   db.on("error", () => {

@@ -5,6 +5,7 @@ const socialSvc = require("../../util/social.service");
 const momentSvc = require("../../util/moment.service");
 const familySvc = require("../../util/family.service");
 const cpSvc = require("../../util/cp.service");
+const cpRankSvc = require("../../util/cpRank.service");
 const Announcement = require("../../models/announcement.model");
 const economySvc = require("../../util/economy.service");
 const bdSvc = require("../../util/bd.service");
@@ -19,7 +20,7 @@ const removeUploads = (req) => {
   list.forEach((f) => deleteFile(f));
 };
 
-const KNOWN_ERRORS = [economySvc.EconomyError, bdSvc.BdError, complaintSvc.ComplaintError, storeSvc.StoreError, membershipSvc.MembershipError, medalSvc.MedalError, socialSvc.SocialError, momentSvc.MomentError, familySvc.FamilyError, cpSvc.CpError];
+const KNOWN_ERRORS = [economySvc.EconomyError, bdSvc.BdError, complaintSvc.ComplaintError, storeSvc.StoreError, membershipSvc.MembershipError, medalSvc.MedalError, socialSvc.SocialError, momentSvc.MomentError, familySvc.FamilyError, cpSvc.CpError, cpRankSvc.CpRankError];
 
 const page = (q) => ({ start: Math.max(1, parseInt(q.start) || 1), limit: Math.min(50, Math.max(1, parseInt(q.limit) || 20)) });
 
@@ -162,3 +163,6 @@ exports.cpEnd = handle("cpEnd", async (req) => {
   return { __message: "CP ended.", data: null };
 });
 exports.cpRanking = handle("cpRanking", () => cpSvc.ranking(20));
+
+//CP Rank screen: ?tab=week|cumulative|history|bless
+exports.cpRank = handle("cpRank", (req) => cpRankSvc.board({ tab: String(req.query.tab || "week"), limit: req.query.limit }));

@@ -210,9 +210,13 @@ const Agency = require("../../models/agency.model");
 const bdSvc = require("../../util/bd.service");
 
 const CONFIG_NUMBERS = ["giftDiamondPercent", "coinsPerDiamond", "minExchangeDiamonds", "familyCreateCoins", "cpInviteCoins", "bdCommissionPercent", "wheelDailySpins"];
-const CONFIG_STRINGS = ["ownerWhatsapp", "ownerEmail", "ownerTelegram", "ownerNote", "bdApplyNote"];
+const CONFIG_STRINGS = ["ownerWhatsapp", "ownerEmail", "ownerTelegram", "ownerNote", "bdApplyNote", "cpRules"];
 
-exports.getSettings = wrap("getSettings", async (req, res) => res.status(200).json({ status: true, message: "Success", data: await getConfig() }));
+//settings plus the Mall items that can be chosen as CP weekly rewards (sold or reward-only)
+exports.getSettings = wrap("getSettings", async (req, res) => {
+  const [config, cpItemOptions] = await Promise.all([getConfig(), StoreItem.find({}).sort({ category: 1, sort: 1, name: 1 }).select("_id name image category isActive").lean()]);
+  return res.status(200).json({ status: true, message: "Success", data: { ...config, cpItemOptions } });
+});
 
 exports.updateSettings = wrap("updateSettings", async (req, res) => {
   const set = {};
@@ -225,8 +229,21 @@ exports.updateSettings = wrap("updateSettings", async (req, res) => {
     if (!prizes.some((p) => p.weight > 0)) return fail(res, "At least one prize needs a weight above 0.");
     set.wheelPrizes = prizes;
   }
+  if (Array.isArray(req.body?.cpRewards)) {
+    const rows = [];
+    for (const r of req.body.cpRewards) {
+      const rank = Number(r?.rank);
+      if (![1, 2, 3].includes(rank) || !["recipient", "originator"].includes(r?.role)) return fail(res, "CP rewards need a place 1-3 and a role.");
+      const items = (Array.isArray(r.items) ? r.items : []).map(String).filter((id) => mongoose.Types.ObjectId.isValid(id));
+      if (items.length > 8) return fail(res, "At most 8 items per CP reward.");
+      if ((await StoreItem.countDocuments({ _id: { $in: items } })) !== new Set(items).size) return fail(res, "A CP reward item no longer exists.");
+      rows.push({ rank, role: r.role, items: [...new Set(items)], days: Math.min(365, Math.max(1, Math.round(Number(r.days) || 7))), coins: Math.max(0, Math.round(Number(r.coins) || 0)) });
+    }
+    set.cpRewards = rows;
+  }
   for (const [k, v] of Object.entries(set)) if (typeof v === "number" && !Number.isFinite(v)) return fail(res, `${k} must be a number.`);
   const doc = await updateConfig(set);
+  require("../../util/cpRank.service").clearCache();
   await roleSvc.audit(roleSvc.actorOf(req), "settings.update", "RoyalConfig", doc._id, { changed: Object.keys(set) }, req.ip);
   return res.status(200).json({ status: true, message: "Settings saved.", data: doc });
 });
