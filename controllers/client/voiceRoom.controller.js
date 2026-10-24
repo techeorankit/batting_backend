@@ -335,6 +335,21 @@ exports.voiceRoomGifts = async (req, res) => {
 exports.roleCatalogue = async (req, res) => res.status(200).json({ status: true, message: "Role catalogue.", data: roleCatalogue() });
 
 //wealth / charm leaderboards (server-side scores); type=week ranks coins gifted in voice rooms during the last 7 days
+//Rankings screen: lucky | rich | charm | room | noble | play | glamour | recharge, per day / week / month
+exports.rankings = async (req, res) => {
+  try {
+    const ranking = require("../../util/ranking.service");
+    const data = await ranking.board({ type: String(req.query.type || "rich"), period: String(req.query.period || "daily"), limit: req.query.limit });
+    return res.status(200).json({ status: true, message: "Ranking fetched.", ...data });
+  } catch (error) {
+    if (error?.name === "RankingError" || error instanceof require("../../util/ranking.service").RankingError) {
+      return res.status(200).json({ status: false, message: error.message });
+    }
+    console.error("rankings", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
 exports.voiceRanking = async (req, res) => {
   try {
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));

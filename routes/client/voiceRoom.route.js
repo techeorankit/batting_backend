@@ -24,6 +24,7 @@ route.post("/closeVoiceRoom", ...guard, VoiceRoomController.closeVoiceRoom);
 route.post("/startLive", ...guard, VoiceRoomController.startLive);
 route.get("/voiceRoomGifts", ...guard, VoiceRoomController.voiceRoomGifts);
 route.get("/voiceRanking", ...guard, VoiceRoomController.voiceRanking);
+route.get("/rankings", ...guard, VoiceRoomController.rankings);
 route.get("/roleCatalogue", ...guard, VoiceRoomController.roleCatalogue);
 
 module.exports = route;

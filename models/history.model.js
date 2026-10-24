@@ -61,6 +61,7 @@ historySchema.index({ hostId: 1 });
 historySchema.index({ userId: 1 });
 historySchema.index({ giftId: 1 });
 historySchema.index({ createdAt: -1 });
+historySchema.index({ type: 1, createdAt: -1 }); //rankings: one type over a period
 historySchema.index({ userId: 1, requestId: 1 }, { unique: true, partialFilterExpression: { requestId: { $type: "string" } } });
 
 module.exports = mongoose.model("History", historySchema);

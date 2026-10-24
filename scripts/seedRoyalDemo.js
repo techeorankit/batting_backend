@@ -5,6 +5,7 @@
  *   node scripts/seedRoyalDemo.js           insert (refuses to run twice)
  *   node scripts/seedRoyalDemo.js --extras  then: coin history, lucky wheel, BD agencies, staff roles, audit log, complaints
  *   node scripts/seedRoyalDemo.js --real    fill every Me / profile option for real accounts (new accounts only)
+ *   node scripts/seedRoyalDemo.js --today   today's gifts, wheel wins and demo recharges for the Daily rankings
  *   node scripts/seedRoyalDemo.js --reset   remove everything this script inserted and undo its changes
  *
  * People come from scripts/seedDemoData.js when that seed exists (they already have photos, chats and
@@ -935,19 +936,85 @@ async function realAccounts() {
   console.log(`Real accounts filled: ${realUsers.length}.`);
 }
 
+//---------------------------------------------------------------- today (run any day the demo should look busy)
+//today's activity for seeded people so the Daily rankings have entries: room gifts, wheel wins and
+//recharges (gateway "Demo", so they are easy to tell apart). Recorded for --reset.
+async function today() {
+  const db = mongoose.connection.db;
+  const record = await db.collection("seed_meta").findOne({ _id: META_ID });
+  if (!record) {
+    console.log("Run the seeder first.");
+    return;
+  }
+  const GameSpin = require("../models/gameSpin.model");
+  const ids = (name) => record.ids?.[name] || [];
+  const pool = await User.find({ _id: { $in: [...(record.touchedUsers || []), ...ids("users")] }, isBlock: false }).select("_id").lean();
+  const rooms = await VoiceRoom.find({ _id: { $in: ids("voicerooms") } }).select("_id").lean();
+  const gifts = await db.collection("gifts").find({ isDelete: { $ne: true } }).project({ _id: 1, coin: 1, image: 1, type: 1 }).toArray();
+  if (pool.length < 6 || !rooms.length || !gifts.length) {
+    console.log("Not enough seeded people, rooms or gifts.");
+    return;
+  }
+  const usedHistoryIds = new Set(await History.distinct("uniqueId"));
+  const historyId = () => {
+    let id;
+    do id = `HIS-${crypto.randomUUID().replace(/-/g, "").slice(0, 6)}`;
+    while (usedHistoryIds.has(id));
+    usedHistoryIds.add(id);
+    return id;
+  };
+  const startOfToday = require("moment-timezone")().tz(TZ).startOf("day").valueOf();
+  const sinceMidnightMs = Math.max(60000, Date.now() - startOfToday - 60000);
+  const at = () => new Date(Date.now() - Math.random() * Math.min(sinceMidnightMs, 6 * 3600 * 1000));
+  const histories = [];
+
+  for (let i = 0; i < 40; i++) {
+    const [sender, receiver] = sample(pool, 2);
+    const gift = pick(gifts);
+    const giftCount = gift.coin <= 50 ? pick([5, 10, 99]) : pick([1, 2, 3]);
+    const when = at();
+    histories.push({
+      uniqueId: historyId(), type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: sender._id, receiverUserId: receiver._id, voiceRoomId: pick(rooms)._id,
+      giftId: gift._id, giftCoin: gift.coin, giftImage: gift.image || "", giftType: gift.type || 1, giftCount,
+      userCoin: gift.coin * giftCount, adminCoin: gift.coin * giftCount, date: dateStr(when), createdAt: when,
+    });
+  }
+  const day = require("moment-timezone")().tz(TZ).format("YYYY-MM-DD");
+  const spinners = sample(pool, 20);
+  const spunToday = new Set((await GameSpin.find({ userId: { $in: spinners.map((u) => u._id) }, day }).select("userId").lean()).map((g) => str(g.userId)));
+  const spins = [];
+  for (const u of spinners) {
+    const won = pick([10, 20, 50, 100, 200, 500, 1000]);
+    const when = at();
+    histories.push({ uniqueId: historyId(), type: HISTORY_TYPE.LUCKY_WHEEL, userId: u._id, userCoin: won, date: dateStr(when), createdAt: when });
+    if (!spunToday.has(str(u._id))) spins.push({ userId: u._id, day, spins: rand(1, 3), coinsWon: won, createdAt: when });
+  }
+  for (const u of sample(pool, 12)) {
+    const coins = pick([1200, 3200, 7000, 15000]);
+    const when = at();
+    histories.push({ uniqueId: historyId(), type: HISTORY_TYPE.COIN_PLAN_PURCHASE, userId: u._id, userCoin: coins, price: 0, paymentGateway: "Demo", date: dateStr(when), createdAt: when });
+  }
+  await insert(History, histories);
+  await insert(GameSpin, spins);
+  const push = Object.fromEntries(Object.entries(meta.ids).map(([k, v]) => [`ids.${k}`, { $each: v }]));
+  await db.collection("seed_meta").updateOne({ _id: META_ID }, { $push: push });
+  console.log(`Today's activity added for ${day}.`);
+}
+
 (async () => {
   try {
     await mongoose.connect(process.env.MongoDb_Connection_String, { serverSelectionTimeoutMS: 10000 });
     if (process.argv.includes("--reset")) await reset();
     else if (process.argv.includes("--extras")) await extras();
     else if (process.argv.includes("--real")) await realAccounts();
+    else if (process.argv.includes("--today")) await today();
     else await seed();
   } catch (error) {
     //partial inserts are still recorded so --reset can clean them up
     if (Object.keys(meta.ids).length) {
       const push = Object.fromEntries(Object.entries(meta.ids).map(([k, v]) => [`ids.${k}`, { $each: v }]));
       //--extras adds to the existing record; a failed first run writes a new one
-      const update = process.argv.includes("--extras") || process.argv.includes("--real") ? { $push: push } : { $set: { createdAt: new Date(), ...meta, failed: true } };
+      const update = ["--extras", "--real", "--today"].some((flag) => process.argv.includes(flag)) ? { $push: push } : { $set: { createdAt: new Date(), ...meta, failed: true } };
       await mongoose.connection.db.collection("seed_meta").updateOne({ _id: META_ID }, update, { upsert: true }).catch(() => {});
     }
     console.error("Seeding failed:", error);
