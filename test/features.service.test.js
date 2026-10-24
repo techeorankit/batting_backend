@@ -79,7 +79,7 @@ test("coin seller: balance and trade transfers are exact and idempotent", async 
   const nobody = await user("Nobody", { coin: 100 });
 
   await assert.rejects(seller.transfer({ userId: nobody._id, targetId: buyer.uniqueId, amount: 10, requestId: "x1" }), /Only coin sellers/);
-  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "x2" }), /super coin sellers/);
+  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "x2" }), /stock account/);
   await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 501, requestId: "x3" }), /Not enough/);
 
   const first = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
@@ -88,7 +88,7 @@ test("coin seller: balance and trade transfers are exact and idempotent", async 
   assert.equal(again.duplicate, true);
   assert.equal((await coinsOf(buyer)).coin, 200);
 
-  await assert.rejects(seller.adjustTrade({ userId: normal._id, amount: 100 }), /super coin sellers only/);
+  await assert.rejects(seller.adjustTrade({ userId: nobody._id, amount: 100 }), /not a coin seller/);
   await seller.adjustTrade({ userId: superSeller._id, amount: 1000, note: "top up" });
   //two taps at once with different ids: only what the trade account holds can leave it
   const results = await Promise.allSettled([
@@ -103,6 +103,37 @@ test("coin seller: balance and trade transfers are exact and idempotent", async 
   assert.equal(out.length, 1);
   assert.equal(out[0].source, "trade");
   assert.equal((await seller.info(superSeller._id)).last24h.coins, 700);
+});
+
+test("reseller licence: issued by Dream ID with stock, paused and resumed", async () => {
+  const UserRole = require("../models/userRole.model");
+  const AuditLog = require("../models/auditLog.model");
+  await Promise.all([UserRole.init(), AuditLog.init()]);
+  const actor = { type: "admin", id: new mongoose.Types.ObjectId(), email: "admin@test" };
+  const agent = await user("Agent");
+  const buyer = await user("Buyer2");
+  await assert.rejects(seller.register({ actor, uniqueId: "nope", initialStock: 10 }), /No user/);
+  const row = await seller.register({ actor, uniqueId: agent.uniqueId, type: "normal", name: "Dubai Fast Pay", parentAgency: "Royal Falcon", whatsapp: "+971501234567", discountRate: 15, commissionRate: 7, initialStock: 500000 });
+  assert.equal(row.tradeCoins, 500000);
+  assert.equal(row.name, "Dubai Fast Pay");
+  assert.ok((await User.findById(agent._id).lean()).displayRoles.includes("coin_seller"));
+  await assert.rejects(seller.register({ actor, uniqueId: agent.uniqueId }), /already has a seller licence/);
+  assert.equal((await seller.info(agent._id)).hasStock, true);
+
+  //sells from the stock it was given
+  await seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 1000, source: "trade", requestId: "lic1" });
+  assert.equal((await coinsOf(agent)).tradeCoins, 499000);
+  assert.equal((await coinsOf(buyer)).coin, 1000);
+
+  //paused: no role, no selling; resumed as super
+  await seller.updateLicence({ actor, id: row._id, fields: { isActive: false } });
+  assert.equal((await User.findById(agent._id).lean()).displayRoles.includes("coin_seller"), false);
+  await assert.rejects(seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "lic2" }), /Only coin sellers/);
+  const back = await seller.updateLicence({ actor, id: row._id, fields: { isActive: true, type: "super" } });
+  assert.equal(back.type, "super");
+  const roles = (await User.findById(agent._id).lean()).displayRoles;
+  assert.ok(roles.includes("super_coin_seller") && !roles.includes("coin_seller"));
+  assert.ok((await seller.adminList({ search: agent.uniqueId })).some((r) => r.name === "Dubai Fast Pay"));
 });
 
 test("special ID: one owner at a time, shown as the user's ID once equipped", async () => {

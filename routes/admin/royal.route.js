@@ -71,5 +71,7 @@ route.patch("/family/disband", checkPermission(MODULES.FAMILY), access, C.disban
 //Coin sellers (trade accounts of super sellers)
 route.get("/seller/list", checkPermission(MODULES.USER_ROLE), access, C.listSellers);
 route.patch("/seller/trade", checkPermission(MODULES.USER_ROLE), access, C.adjustSellerTrade);
+route.post("/seller/register", checkPermission(MODULES.USER_ROLE), access, C.registerSeller);
+route.patch("/seller/update", checkPermission(MODULES.USER_ROLE), access, C.updateSeller);
 
 module.exports = route;

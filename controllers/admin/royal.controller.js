@@ -346,7 +346,43 @@ exports.assignAgencyBd = wrap("assignAgencyBd", async (req, res) => {
 const sellerSvc = require("../../util/seller.service");
 
 exports.listSellers = wrap("listSellers", async (req, res) => {
-  return res.status(200).json({ status: true, message: "Success", data: await sellerSvc.sellers() });
+  return res.status(200).json({ status: true, message: "Success", data: await sellerSvc.adminList({ search: req.query.search }) });
+});
+
+const sellerAction = (name, fn) =>
+  wrap(name, async (req, res) => {
+    try {
+      const data = await fn(req);
+      return res.status(200).json({ status: true, message: data.__message, data: data.row });
+    } catch (error) {
+      if (error instanceof sellerSvc.SellerError || error instanceof roleSvc.RoleError) return fail(res, error.message);
+      throw error;
+    }
+  });
+
+//"Confirm & Issue Seller License": role + licence + initial stock for the account with this Dream ID
+exports.registerSeller = sellerAction("registerSeller", async (req) => {
+  const b = req.body || {};
+  const row = await sellerSvc.register({
+    actor: roleSvc.actorOf(req),
+    ip: req.ip,
+    uniqueId: b.uniqueId,
+    type: b.type,
+    name: b.name,
+    parentAgency: b.parentAgency,
+    whatsapp: b.whatsapp,
+    discountRate: b.discountRate,
+    commissionRate: b.commissionRate,
+    initialStock: b.initialStock,
+  });
+  await roleSvc.audit(roleSvc.actorOf(req), "seller.register", "User", row.user?._id, { type: row.type, initialStock: Number(b.initialStock || 0) }, req.ip);
+  return { __message: "Seller licence issued.", row };
+});
+
+exports.updateSeller = sellerAction("updateSeller", async (req) => {
+  const row = await sellerSvc.updateLicence({ actor: roleSvc.actorOf(req), ip: req.ip, id: req.query.id, fields: req.body || {} });
+  await roleSvc.audit(roleSvc.actorOf(req), "seller.update", "User", row.user?._id, { changed: Object.keys(req.body || {}) }, req.ip);
+  return { __message: "Seller updated.", row };
 });
 
 //add (positive) or take back (negative) coins of a super seller's trade account
