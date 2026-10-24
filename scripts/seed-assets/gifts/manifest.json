@@ -1,0 +1,86 @@
+[
+  {
+    "file": "rose_rain.webp",
+    "name": "Rose Rain",
+    "coins": 19,
+    "bytes": 224390
+  },
+  {
+    "file": "beating_heart.webp",
+    "name": "Beating Heart",
+    "coins": 49,
+    "bytes": 501592
+  },
+  {
+    "file": "flying_kiss.webp",
+    "name": "Flying Kiss",
+    "coins": 66,
+    "bytes": 261246
+  },
+  {
+    "file": "teddy_love.webp",
+    "name": "Teddy Love",
+    "coins": 99,
+    "bytes": 174558
+  },
+  {
+    "file": "party_cake.webp",
+    "name": "Party Cake",
+    "coins": 188,
+    "bytes": 376574
+  },
+  {
+    "file": "champagne_pop.webp",
+    "name": "Champagne Pop",
+    "coins": 299,
+    "bytes": 297492
+  },
+  {
+    "file": "fireworks.webp",
+    "name": "Fireworks",
+    "coins": 520,
+    "bytes": 674024
+  },
+  {
+    "file": "shooting_star.webp",
+    "name": "Shooting Star",
+    "coins": 888,
+    "bytes": 311720
+  },
+  {
+    "file": "royal_crown.webp",
+    "name": "Royal Crown",
+    "coins": 1314,
+    "bytes": 1001834
+  },
+  {
+    "file": "diamond_shine.webp",
+    "name": "Diamond Shine",
+    "coins": 1999,
+    "bytes": 1010988
+  },
+  {
+    "file": "super_car.webp",
+    "name": "Super Car",
+    "coins": 3344,
+    "bytes": 141972
+  },
+  {
+    "file": "rocket_launch.webp",
+    "name": "Rocket Launch",
+    "coins": 5200,
+    "bytes": 315470
+  },
+  {
+    "file": "love_castle.webp",
+    "name": "Love Castle",
+    "coins": 9999,
+    "bytes": 967112
+  },
+  {
+    "file": "magic_unicorn.webp",
+    "name": "Magic Unicorn",
+    "coins": 13140,
+    "bytes": 680424
+  }
+]
