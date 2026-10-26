@@ -72,6 +72,10 @@ async function startServer() {
   const cron = require("node-cron");
   const { expireRoles } = require("./util/role.service");
   cron.schedule("0 * * * *", () => expireRoles().catch((error) => console.error("expireRoles failed:", error?.message)));
+  //every minute: timed bans that ran out are lifted (accounts unblocked)
+  const banSvc = require("./util/ban.service");
+  banSvc.refreshIps().catch((error) => console.error("ban ip cache failed:", error?.message));
+  cron.schedule("* * * * *", () => banSvc.sweep().catch((error) => console.error("ban sweep failed:", error?.message)));
   const { expireEquipped } = require("./util/store.service");
   const { expireAll: expireMemberships } = require("./util/membership.service");
   cron.schedule("5 * * * *", () => Promise.all([expireEquipped(), expireMemberships()]).catch((error) => console.error("expiry jobs failed:", error?.message)));

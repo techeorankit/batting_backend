@@ -108,7 +108,11 @@ exports.retrieveUserList = async (req, res) => {
                 image: 1,
                 countryFlagImage: 1,
                 country: 1,
+                countryCode: 1,
                 gender: 1,
+                age: 1,
+                bio: 1,
+                specialId: 1,
                 coin: 1,
                 rechargedCoins: 1,
                 isHost: 1,
@@ -158,8 +162,13 @@ exports.modifyUserBlockStatus = async (req, res, next) => {
       return res.status(200).json({ status: false, message: "User not found." });
     }
 
-    user.isBlock = !user.isBlock;
-    await user.save();
+    //the switch writes a permanent account ban (or lifts the active ones), so it shows in Ban records
+    const banSvc = require("../../util/ban.service");
+    const roleSvc = require("../../util/role.service");
+    const actor = roleSvc.actorOf(req);
+    if (user.isBlock) await banSvc.unlockUser({ actor, userId: user._id, note: "Unblocked from the user list" });
+    else await banSvc.create({ actor, type: "account", dreamId: user.uniqueId, days: 0, reason: "Blocked from the user list" });
+    user.isBlock = (await User.findById(user._id).select("isBlock").lean())?.isBlock || false;
 
     return res.status(200).json({
       status: true,
@@ -281,3 +290,35 @@ exports.updateUserCoin = async (req, res, next) => {
     });
   }
 };
+
+// ───────── edit profile / reset data ─────────
+const userAdmin = require("../../util/userAdmin.service");
+
+const adminAction = (name, fn) => async (req, res) => {
+  try {
+    const data = await fn(req);
+    return res.status(200).json({ status: true, message: data.__message, data: data.data });
+  } catch (error) {
+    if (error instanceof userAdmin.UserAdminError) return res.status(200).json({ status: false, message: error.message });
+    console.error(`admin.user.${name}`, error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
+//name, gender, bio, self intro, age and country (ISO code) of a user
+exports.editUserProfile = adminAction("editUserProfile", async (req) => {
+  const roleSvc = require("../../util/role.service");
+  const r = await userAdmin.editUser({ userId: req.query.userId || req.body?.userId, fields: req.body || {} });
+  await roleSvc.audit(roleSvc.actorOf(req), "user.edit", "User", r.user._id, { changed: r.changed }, req.ip);
+  return { __message: "User updated.", data: r.user };
+});
+
+//parts: coins | diamonds | levels | profile | password
+exports.resetUserData = adminAction("resetUserData", async (req) => {
+  const roleSvc = require("../../util/role.service");
+  const b = req.body || {};
+  const r = await userAdmin.resetUserData({ userId: b.userId, parts: b.parts, note: b.note });
+  await roleSvc.audit(roleSvc.actorOf(req), "user.reset", "User", b.userId, { parts: r.reset, coinsTaken: r.coinsTaken, note: String(b.note || "") }, req.ip);
+  const labels = r.reset.map((p) => userAdmin.RESET_PARTS[p].label).join(", ");
+  return { __message: `Reset: ${labels}.`, data: r };
+});

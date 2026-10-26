@@ -26,6 +26,7 @@ const MODULES = {
   BD: "BD",
   COIN_SELLER: "Coin Seller",
   SETTING: "Setting",
+  BAN: "Ban",
 };
 
 /**

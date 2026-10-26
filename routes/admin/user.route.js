@@ -16,6 +16,12 @@ route.get("/retrieveUserList", checkPermission(MODULES.USER), checkAccessWithSec
 //toggle user's block status
 route.patch("/modifyUserBlockStatus", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.modifyUserBlockStatus);
 
+//edit a user's profile (name, gender, bio, age, country)
+route.patch("/editUserProfile", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.editUserProfile);
+
+//reset parts of a user's data (coins, diamonds, levels, profile, password)
+route.patch("/resetUserData", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.resetUserData);
+
 //get user's profile
 route.get("/fetchUserProfile", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.fetchUserProfile);
 

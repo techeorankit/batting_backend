@@ -68,6 +68,14 @@ exports.signInOrSignUpUser = async (req, res) => {
 
     const { uid, provider } = req.user;
 
+    //banned device or network: no sign-in and no new account
+    const banSvc = require("../../util/ban.service");
+    const banned = await banSvc.loginBlock({ deviceId: identity, ip: req.ip });
+    if (banned) {
+      if (req.file) deleteFile(req.file);
+      return res.status(200).json({ status: false, message: banned });
+    }
+
     let userQuery;
 
     switch (loginType) {
@@ -172,6 +180,7 @@ exports.signInOrSignUpUser = async (req, res) => {
       user.dob = dob ? dob?.trim() : user?.dob;
       user.image = req.file ? req.file.path : image ? image : user?.image;
       user.fcmToken = fcmToken ? fcmToken : user?.fcmToken;
+      user.ipAddress = banSvc.normIp(req.ip) || user.ipAddress; //for IP bans by Dream ID
       user.lastlogin = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
       await user.save();
 
@@ -186,6 +195,7 @@ exports.signInOrSignUpUser = async (req, res) => {
       newUser.provider = provider;
       newUser.coin = bonusCoins;
       newUser.date = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
+      newUser.ipAddress = banSvc.normIp(req.ip);
 
       const user = await userFunction(newUser, req);
 

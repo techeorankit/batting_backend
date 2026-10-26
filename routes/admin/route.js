@@ -39,6 +39,7 @@ const translation = require("./translation.route");
 const voiceRoom = require("./voiceRoom.route");
 const userRole = require("./userRole.route");
 const royal = require("./royal.route");
+const ban = require("./ban.route");
 
 //exports admin's route.js
 route.use("/admin", admin);
@@ -64,6 +65,7 @@ route.use("/currency", validateAdminToken, currency);
 route.use("/voiceRoom", validateAdminToken, voiceRoom);
 route.use("/userRole", validateAdminToken, userRole);
 route.use("/royal", validateAdminToken, royal);
+route.use("/ban", validateAdminToken, ban);
 route.use("/withdrawalRequest", validateAdminToken, withdrawalRequest);
 route.use("/notification", validateAdminToken, notification);
 route.use("/message", validateAdminToken, message);

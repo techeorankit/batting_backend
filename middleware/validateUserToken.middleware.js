@@ -8,6 +8,7 @@ if (!privateKey) {
 
 //import model
 const User = require("../models/user.model");
+const { isIpBanned } = require("../util/ban.service");
 
 const validateUserAccessToken = async (req, res, next) => {
   const authHeader = req.headers["authorization"] || req.headers["Authorization"];
@@ -19,6 +20,10 @@ const validateUserAccessToken = async (req, res, next) => {
 
   if (!userUid) {
     return res.status(401).json({ status: false, message: "User UID required for authentication." });
+  }
+
+  if (isIpBanned(req.ip)) {
+    return res.status(403).json({ status: false, message: "🚷 This network is banned by the admin." });
   }
 
   const token = authHeader.split("Bearer ")[1];
