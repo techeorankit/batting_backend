@@ -377,8 +377,14 @@ test("agency application: validated, one open at a time, decided once; seller li
   await CoinSeller.create({ userId: s._id, name: "Fast Pay", whatsapp: "+923001112223", type: "super" });
   const row = (await social.usersWithRole("coin_seller")).find((r) => String(r._id) === String(s._id));
   assert.equal(row.sellerWhatsapp, "+923001112223");
+  const inList = async () => (await social.usersWithRole("coin_seller")).some((r) => String(r._id) === String(s._id));
+  //taken off the list by the admin: still a seller, just not listed
+  await CoinSeller.updateOne({ userId: s._id }, { $set: { listed: false } });
+  assert.equal(await inList(), false);
+  await CoinSeller.updateOne({ userId: s._id }, { $set: { listed: true } });
+  assert.equal(await inList(), true);
   await CoinSeller.updateOne({ userId: s._id }, { $set: { isActive: false } });
-  assert.equal((await social.usersWithRole("coin_seller")).some((r) => String(r._id) === String(s._id)), false);
+  assert.equal(await inList(), false);
 });
 
 test("BD Center: a BD opens an agency with owner + members; the record shows income and salaries", async () => {

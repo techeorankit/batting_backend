@@ -49,7 +49,12 @@ const voiceRoomSchema = new mongoose.Schema(
 
     channel: { type: String, unique: true },
     isActive: { type: Boolean, default: true },
-    isSuspended: { type: Boolean, default: false }, //set by admin
+    isSuspended: { type: Boolean, default: false }, //set by admin ("banned" in the Room list)
+    //admin Room list: hidden rooms are left out of the app lists, pinned ones come first, recommended next
+    isHidden: { type: Boolean, default: false },
+    isPinned: { type: Boolean, default: false },
+    pinnedAt: { type: Date, default: null },
+    isRecommended: { type: Boolean, default: false },
 
     participantCount: { type: Number, default: 0 },
     giftCoins: { type: Number, default: 0 }, //room popularity (a video live counts only its current session)

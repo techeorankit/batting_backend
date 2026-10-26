@@ -61,3 +61,52 @@ exports.modifyVoiceRoomSuspension = async (req, res) => {
     return res.status(500).json({ status: false, message: "Internal Server Error" });
   }
 };
+
+// ───────── Room list (Sohab layout) ─────────
+const roomAdmin = require("../../util/roomAdmin.service");
+
+const roomAction = (name, fn) => async (req, res) => {
+  try {
+    const data = await fn(req);
+    return res.status(200).json({ status: true, message: data?.__message || "Success", data: data?.__message ? data.data : data });
+  } catch (error) {
+    if (error instanceof roomAdmin.RoomAdminError) return res.status(200).json({ status: false, message: error.message });
+    console.error(`admin.room.${name}`, error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
+const FLAG_LABEL = { isSuspended: ["Room banned.", "Room unbanned."], isHidden: ["Room hidden from the app.", "Room shown in the app."], isPinned: ["Pinned to the top.", "Unpinned."], isRecommended: ["Room recommended.", "Recommendation removed."] };
+
+exports.roomList = roomAction("roomList", (req) => roomAdmin.list(req.query || {}));
+
+exports.roomFlag = roomAction("roomFlag", async (req) => {
+  const flag = String(req.body?.flag || "");
+  const r = await roomAdmin.setFlag({ id: req.query.voiceRoomId, flag, value: req.body?.value });
+  await roleSvc.audit(roleSvc.actorOf(req), `voiceRoom.${flag}`, "VoiceRoom", r._id, { value: r[flag] }, req.ip);
+  return { __message: FLAG_LABEL[flag][r[flag] ? 0 : 1], data: r };
+});
+
+exports.roomRevise = roomAction("roomRevise", async (req) => {
+  const b = req.body || {};
+  const row = await roomAdmin.revise({ id: req.query.voiceRoomId, fields: b });
+  await roleSvc.audit(roleSvc.actorOf(req), "voiceRoom.revise", "VoiceRoom", row._id, { changed: Object.keys(b).filter((k) => k !== "password") }, req.ip);
+  return { __message: "Room updated.", data: row };
+});
+
+exports.roomSeats = roomAction("roomSeats", (req) => roomAdmin.seatsOf(req.query.voiceRoomId));
+
+exports.roomMicSettings = roomAction("roomMicSettings", async (req) => {
+  const b = req.body || {};
+  const r = await roomAdmin.micSettings({ id: req.query.voiceRoomId, seatCount: b.seatCount, lockedSeats: b.lockedSeats, micMode: b.micMode });
+  await roleSvc.audit(roleSvc.actorOf(req), "voiceRoom.mic", "VoiceRoom", req.query.voiceRoomId, { seatCount: r.seatCount, micMode: r.micMode }, req.ip);
+  return { __message: "Microphone positions saved.", data: r };
+});
+
+exports.roomGiftHistory = roomAction("roomGiftHistory", (req) => roomAdmin.giftHistory({ id: req.query.voiceRoomId, start: req.query.start, limit: req.query.limit }));
+
+exports.roomClearChat = roomAction("roomClearChat", async (req) => {
+  const r = await roomAdmin.clearChat({ id: req.query.voiceRoomId });
+  await roleSvc.audit(roleSvc.actorOf(req), "voiceRoom.clearChat", "VoiceRoom", r._id, {}, req.ip);
+  return { __message: "Public chat cleaned up.", data: r };
+});

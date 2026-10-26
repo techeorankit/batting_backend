@@ -177,10 +177,11 @@ const usersWithRole = async (role, limit = 50) => {
   const CoinSeller = require("../models/coinSeller.model");
   const users = await User.find({ displayRoles: { $in: ["coin_seller", "super_coin_seller"] }, isBlock: false }).sort({ wealth: -1 }).limit(limit).select(`${PUBLIC_FIELDS} tradeCoins sellerCoins`).lean();
   const { totalOf } = require("./seller.service");
-  const licences = await CoinSeller.find({ userId: { $in: users.map((u) => u._id) } }).select("userId name whatsapp isActive type balanceEnabled tradeEnabled").lean();
+  const licences = await CoinSeller.find({ userId: { $in: users.map((u) => u._id) } }).select("userId name whatsapp isActive listed type balanceEnabled tradeEnabled").lean();
   const byUser = new Map(licences.map((l) => [String(l.userId), l]));
   return users
-    .filter((u) => byUser.get(String(u._id))?.isActive !== false)
+    //paused licences and sellers the admin took off the list are hidden
+    .filter((u) => byUser.get(String(u._id))?.isActive !== false && byUser.get(String(u._id))?.listed !== false)
     .map(({ tradeCoins, sellerCoins, ...u }) => {
       const l = byUser.get(String(u._id));
       return { ...u, sellerName: l?.name || "", sellerWhatsapp: l?.whatsapp || "", isSuperSeller: (u.displayRoles || []).includes("super_coin_seller"), hasStock: totalOf({ tradeCoins, sellerCoins }, l) > 0 };

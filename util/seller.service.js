@@ -283,6 +283,7 @@ const rowOf = (doc, user) => ({
   discountRate: doc?.discountRate || 0,
   commissionRate: doc?.commissionRate || 0,
   isActive: doc ? doc.isActive : true,
+  listed: doc ? doc.listed !== false : true,
   hasLicence: Boolean(doc),
   balanceEnabled: doc ? doc.balanceEnabled !== false : true,
   tradeEnabled: doc ? doc.tradeEnabled !== false : true,
@@ -380,6 +381,7 @@ const updateLicence = async ({ actor, ip, id, userId, fields = {} }) => {
   if (fields.isActive !== undefined) doc.isActive = fields.isActive === true || fields.isActive === "true";
   if (fields.balanceEnabled !== undefined) doc.balanceEnabled = fields.balanceEnabled === true || fields.balanceEnabled === "true";
   if (fields.tradeEnabled !== undefined) doc.tradeEnabled = fields.tradeEnabled === true || fields.tradeEnabled === "true";
+  if (fields.listed !== undefined) doc.listed = fields.listed === true || fields.listed === "true";
   await doc.save();
   if (doc.isActive) await grantSellerRole(user, doc.type, actor, ip);
   else await revokeSellerRoles(user._id, Object.values(ROLE_OF_TYPE), actor, ip);

@@ -326,8 +326,20 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
   return { duplicate: false, gift, receiver, totalCoin, count, senderCoin: debit.coin };
 };
 
+//new mic layout: people keep their seat when it still exists, others move to a free seat (or the audience)
+const resizeSeats = (seats, count) => {
+  const plain = seats.map((s) => (typeof s.toObject === "function" ? s.toObject() : { ...s }));
+  const next = emptySeats(count).map((empty) => plain.find((s) => s.index === empty.index) || empty);
+  for (const seat of plain.filter((s) => s.index >= count && s.userId)) {
+    const free = next.find((s) => !s.userId && !s.isLocked);
+    if (free) Object.assign(free, { userId: seat.userId, agoraUid: seat.agoraUid, isMuted: seat.isMuted, isSelfMuted: seat.isSelfMuted });
+  }
+  return next;
+};
+
 module.exports = {
   USER_PUBLIC_FIELDS,
+  resizeSeats,
   publicLook,
   socketRoom,
   moderatorSocketRoom,

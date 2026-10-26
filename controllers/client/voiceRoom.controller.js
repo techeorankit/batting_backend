@@ -155,22 +155,25 @@ exports.listVoiceRooms = async (req, res) => {
     const category = cleanText(req.query.category, 20).toLowerCase();
     const search = cleanText(req.query.search, 40);
 
-    const filter = { isActive: true, isSuspended: false, mode: req.query.mode === "video" ? "video" : { $ne: "video" } };
+    //hidden rooms (admin Room list) stay reachable by link but are not listed
+    const filter = { isActive: true, isSuspended: false, isHidden: { $ne: true }, mode: req.query.mode === "video" ? "video" : { $ne: "video" } };
     if (tab === "country" && country) filter.country = country;
+    if (tab === "recommend") filter.isRecommended = true;
     if (category) filter.category = category;
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.$or = [{ name: { $regex: escaped, $options: "i" } }, { roomId: search }];
     }
 
-    const sort = tab === "new" ? { createdAt: -1 } : { participantCount: -1, giftCoins: -1, lastActiveAt: -1 };
+    //pinned rooms first (latest pin on top), then recommended, then the tab order
+    const sort = { isPinned: -1, pinnedAt: -1, isRecommended: -1, ...(tab === "new" ? { createdAt: -1 } : { participantCount: -1, giftCoins: -1, lastActiveAt: -1 }) };
 
     const [rooms, total] = await Promise.all([
       VoiceRoom.find(filter)
         .sort(sort)
         .skip((start - 1) * limit)
         .limit(limit)
-        .select("roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId mode liveStartedAt createdAt")
+        .select("roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId mode liveStartedAt createdAt isPinned isRecommended")
         .populate("ownerId", svc.USER_PUBLIC_FIELDS)
         .lean(),
       VoiceRoom.countDocuments(filter),
@@ -259,17 +262,6 @@ exports.leaveVoiceRoom = async (req, res) => {
   }
 };
 
-//new mic layout: people keep their seat when it still exists, others move to a free seat (or the audience)
-const resizeSeats = (seats, count) => {
-  const plain = seats.map((s) => (typeof s.toObject === "function" ? s.toObject() : { ...s }));
-  const next = svc.emptySeats(count).map((empty) => plain.find((s) => s.index === empty.index) || empty);
-  for (const seat of plain.filter((s) => s.index >= count && s.userId)) {
-    const free = next.find((s) => !s.userId && !s.isLocked);
-    if (free) Object.assign(free, { userId: seat.userId, agoraUid: seat.agoraUid, isMuted: seat.isMuted, isSelfMuted: seat.isSelfMuted });
-  }
-  return next;
-};
-
 //owner/admin edits; only the owner can change the password
 exports.updateVoiceRoom = async (req, res) => {
   try {
@@ -285,7 +277,7 @@ exports.updateVoiceRoom = async (req, res) => {
       const seatCount = Number(req.body.seatCount);
       if (!VOICE_ROOM_SEAT_COUNTS.includes(seatCount)) return res.status(200).json({ status: false, message: `seatCount must be one of ${VOICE_ROOM_SEAT_COUNTS.join(", ")}.` });
       if (room.mode !== "video" && seatCount !== room.seatCount) {
-        room.seats = resizeSeats(room.seats, seatCount);
+        room.seats = svc.resizeSeats(room.seats, seatCount);
         room.seatCount = seatCount;
       }
     }
