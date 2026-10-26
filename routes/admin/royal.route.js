@@ -63,6 +63,9 @@ route.get("/bd/applications", checkPermission(MODULES.BD), access, C.listBdAppli
 route.patch("/bd/decide", checkPermission(MODULES.BD), access, C.decideBdApplication);
 route.get("/bd/agencies", checkPermission(MODULES.BD), access, C.listAgenciesForBd);
 route.patch("/bd/assign", checkPermission(MODULES.BD), access, C.assignAgencyBd);
+route.get("/bd/list", checkPermission(MODULES.BD), access, C.listBds);
+route.post("/bd/add", checkPermission(MODULES.BD), access, C.addBd);
+route.patch("/bd/remove", checkPermission(MODULES.BD), access, C.removeBd);
 route.get("/bd/agencyApplications", checkPermission(MODULES.BD), access, C.listAgencyApplications);
 route.patch("/bd/agencyDecide", checkPermission(MODULES.BD), access, C.decideAgencyApplication);
 

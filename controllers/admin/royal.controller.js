@@ -417,3 +417,28 @@ exports.decideAgencyApplication = wrap("decideAgencyApplication", async (req, re
     throw error;
   }
 });
+
+// ───────── BD list / add / remove ─────────
+const bdAction = (name, fn) =>
+  wrap(name, async (req, res) => {
+    try {
+      const r = await fn(req);
+      return res.status(200).json({ status: true, message: r.__message || "Success", data: r.data });
+    } catch (error) {
+      if (error instanceof bdSvc.BdError || error instanceof roleSvc.RoleError) return fail(res, error.message);
+      throw error;
+    }
+  });
+
+exports.listBds = bdAction("listBds", async (req) => ({ data: await bdSvc.listBds({ search: req.query.search }) }));
+
+exports.addBd = bdAction("addBd", async (req) => {
+  const b = req.body || {};
+  const r = await bdSvc.addBd({ actor: roleSvc.actorOf(req), ip: req.ip, uniqueId: b.uniqueId, role: b.role, days: b.days, note: b.note });
+  return { __message: `${r.user.name || r.user.uniqueId} is now ${r.role === "bd_leader" ? "a BD Leader" : "a BD"}.`, data: r };
+});
+
+exports.removeBd = bdAction("removeBd", async (req) => {
+  const r = await bdSvc.removeBd({ actor: roleSvc.actorOf(req), ip: req.ip, userId: req.body?.userId, keepAgencies: req.body?.keepAgencies !== false });
+  return { __message: "BD removed.", data: r };
+});

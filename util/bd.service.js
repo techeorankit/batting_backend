@@ -267,3 +267,74 @@ const record = async ({ bdUserId, from, to }) => {
 
 module.exports.createAgencyByBd = createAgencyByBd;
 module.exports.record = record;
+
+// ───────── Admin: BD list / add / remove ─────────
+
+const BD_ROLES = ["bd", "bd_leader"];
+
+/** BDs and BD leaders with their agencies, hosts and this month's host coins. */
+const listBds = async ({ search = "" } = {}) => {
+  const q = cleanText(search, 20);
+  const filter = { displayRoles: { $in: BD_ROLES } };
+  if (q) filter.$or = [{ uniqueId: q }, { specialId: q }];
+  const users = await User.find(filter).sort({ createdAt: -1 }).limit(300).select("_id name image uniqueId specialId displayRoles isBlock").lean();
+  const ids = users.map((u) => u._id);
+  const monthStart = moment().tz("Asia/Kolkata").startOf("month").toDate();
+  const agencies = await Agency.find({ bdUserId: { $in: ids } }).select("_id bdUserId").lean();
+  const agencyIds = agencies.map((a) => a._id);
+  const [hosts, earnings] = await Promise.all([
+    Host.aggregate([{ $match: { agencyId: { $in: agencyIds }, status: 2 } }, { $group: { _id: "$agencyId", n: { $sum: 1 } } }]),
+    History.aggregate([{ $match: { agencyId: { $in: agencyIds }, createdAt: { $gte: monthStart }, hostCoin: { $gt: 0 } } }, { $group: { _id: "$agencyId", coins: { $sum: "$hostCoin" } } }]),
+  ]);
+  const hostsBy = new Map(hosts.map((h) => [String(h._id), h.n]));
+  const coinsBy = new Map(earnings.map((e) => [String(e._id), e.coins]));
+  return users.map((u) => {
+    const mine = agencies.filter((a) => String(a.bdUserId) === String(u._id));
+    return {
+      user: { _id: u._id, name: u.name, image: u.image, uniqueId: u.uniqueId, specialId: u.specialId || "" },
+      role: (u.displayRoles || []).includes("bd_leader") ? "bd_leader" : "bd",
+      isBlock: Boolean(u.isBlock),
+      agencies: mine.length,
+      hosts: mine.reduce((s, a) => s + (hostsBy.get(String(a._id)) || 0), 0),
+      monthHostCoins: Math.round(mine.reduce((s, a) => s + (coinsBy.get(String(a._id)) || 0), 0)),
+    };
+  });
+};
+
+/** Admin makes the account with this Dream ID a BD (or BD Leader); one BD role at a time. */
+const addBd = async ({ actor, ip, uniqueId, role = "bd", days, note }) => {
+  if (!BD_ROLES.includes(role)) throw new BdError("Choose BD or BD Leader.");
+  const id = cleanText(uniqueId, 20);
+  if (!id) throw new BdError("Enter the user's Dream ID.");
+  const user = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }] }).select("_id name uniqueId isBlock displayRoles").lean();
+  if (!user) throw new BdError("No user with this Dream ID.");
+  if (user.isBlock) throw new BdError("This user is blocked.");
+  const roleSvc = require("./role.service");
+  const r = await roleSvc.grantRole({ actor, user, role, days, note: cleanText(note, 200) || "BD added from BD Management", ip });
+  //switching BD ↔ BD Leader keeps a single BD badge
+  const other = role === "bd" ? "bd_leader" : "bd";
+  const UserRole = require("../models/userRole.model");
+  for (const g of await UserRole.find({ userId: user._id, role: other, ...roleSvc.activeFilter() }).select("_id").lean()) {
+    await roleSvc.revokeRole({ actor, grantId: g._id, ip });
+  }
+  //an open BD application is settled by this
+  await BdApplication.updateMany({ userId: user._id, status: "pending" }, { $set: { status: "approved", decidedAt: new Date() } });
+  require("./push.service").notify(user._id, { title: "🎉 You are now a BD", body: "Open BD Centre in your profile to open agencies.", type: "BD" });
+  return { user: { _id: user._id, name: user.name, uniqueId: user.uniqueId }, role, displayRoles: r.displayRoles };
+};
+
+/** Removes the BD / BD Leader role; their agencies stay, without a BD. */
+const removeBd = async ({ actor, ip, userId, keepAgencies = true }) => {
+  if (!mongoose.Types.ObjectId.isValid(userId)) throw new BdError("Invalid user.");
+  const roleSvc = require("./role.service");
+  const UserRole = require("../models/userRole.model");
+  const grants = await UserRole.find({ userId, role: { $in: BD_ROLES }, ...roleSvc.activeFilter() }).select("_id").lean();
+  if (!grants.length) throw new BdError("This user is not a BD.");
+  for (const g of grants) await roleSvc.revokeRole({ actor, grantId: g._id, ip });
+  if (!keepAgencies) await Agency.updateMany({ bdUserId: userId }, { $set: { bdUserId: null } });
+  return { removed: grants.length };
+};
+
+module.exports.listBds = listBds;
+module.exports.addBd = addBd;
+module.exports.removeBd = removeBd;

@@ -385,3 +385,23 @@ test("account login: password set in the app, verified by Dream ID, locked after
   await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "newpass99" }), /Too many wrong passwords/);
   await assert.rejects(pw.verifyLogin({ account: "00000000", password: "whatever1" }), /Wrong ID or password/);
 });
+
+test("admin BD management: add by Dream ID, switch to leader, list with agencies, remove", async () => {
+  const bd = require("../util/bd.service");
+  const Agency = require("../models/agency.model");
+  const actor = { type: "admin", id: new mongoose.Types.ObjectId(), email: "admin@test" };
+  const u = await user("NewBd");
+  await assert.rejects(bd.addBd({ actor, uniqueId: "nobody-here" }), /No user/);
+  await bd.addBd({ actor, uniqueId: u.uniqueId, role: "bd" });
+  assert.ok((await User.findById(u._id).lean()).displayRoles.includes("bd"));
+  await bd.addBd({ actor, uniqueId: u.uniqueId, role: "bd_leader" });
+  const roles = (await User.findById(u._id).lean()).displayRoles;
+  assert.ok(roles.includes("bd_leader") && !roles.includes("bd"));
+  await Agency.create({ agencyCode: "AGBD01", name: "BD Agency", bdUserId: u._id });
+  const row = (await bd.listBds({ search: u.uniqueId }))[0];
+  assert.deepEqual([row.role, row.agencies], ["bd_leader", 1]);
+  await bd.removeBd({ actor, userId: u._id });
+  assert.equal((await User.findById(u._id).lean()).displayRoles.some((r) => r === "bd" || r === "bd_leader"), false);
+  assert.equal(String((await Agency.findOne({ agencyCode: "AGBD01" }).lean()).bdUserId), String(u._id)); //agencies kept
+  await assert.rejects(bd.removeBd({ actor, userId: u._id }), /not a BD/);
+});
