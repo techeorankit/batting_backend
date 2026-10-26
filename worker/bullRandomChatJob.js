@@ -299,7 +299,7 @@ const scheduleChatJob = async () => {
         await chatQueue.removeRepeatableByKey(job.key);
       }
 
-      return;
+      return; 
     }
 
     if (!messageInitiatedAt || messageInitiatedAt === 0) {

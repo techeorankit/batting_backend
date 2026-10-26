@@ -11,6 +11,9 @@ const familySchema = new mongoose.Schema(
     maxMembers: { type: Number, default: 20 },
     contribution: { type: Number, default: 0 }, //coins members gifted in voice rooms (family ranking)
     isDisbanded: { type: Boolean, default: false },
+    //agency opened by a BD in the app (BD Center): the family is that agency's page in the app
+    agencyId: { type: mongoose.Schema.Types.ObjectId, ref: "Agency", default: null },
+    bdUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   },
   { timestamps: true, versionKey: false },
 );

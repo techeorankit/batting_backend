@@ -148,17 +148,17 @@ const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, w
   const oid = cleanText(ownerId, 20);
   const nickname = cleanText(ownerNickname, 40);
   const phone = cleanText(whatsapp, 25);
-  if (!USER_ID_RE.test(oid)) throw new BdError("Please enter the Family Owner ID.");
-  if (!nickname) throw new BdError("Please enter the Family Owner nickname.");
-  if (!/^\+?[0-9 \-]{7,20}$/.test(phone)) throw new BdError("Please enter a valid Family Owner WhatsApp.");
+  if (!USER_ID_RE.test(oid)) throw new BdError("Please enter the Agency Owner ID.");
+  if (!nickname) throw new BdError("Please enter the Agency Owner nickname.");
+  if (!/^\+?[0-9 \-]{7,20}$/.test(phone)) throw new BdError("Please enter a valid Agency Owner WhatsApp.");
 
   const raw = (Array.isArray(memberIds) ? memberIds : String(memberIds || "").split(/[\s,;]+/)).map((s) => cleanText(s, 20)).filter(Boolean);
   const ids = [...new Set(raw)].filter((id) => id !== oid);
-  if (ids.length < minMembers) throw new BdError(`Please fill in at least ${minMembers} Family Member IDs.`);
+  if (ids.length < minMembers) throw new BdError(`Please fill in at least ${minMembers} Agency Member IDs.`);
   if (ids.length > 200) throw new BdError("At most 200 member IDs at once.");
 
   const owner = await userByPublicId(oid);
-  if (!owner || owner.isBlock) throw new BdError("No user with this Family Owner ID.");
+  if (!owner || owner.isBlock) throw new BdError("No user with this Agency Owner ID.");
   if (await Agency.exists({ ownerUserId: owner._id })) throw new BdError("This user already owns an agency.");
 
   const members = await User.find({ $or: [{ uniqueId: { $in: ids } }, { specialId: { $in: ids } }], isBlock: false }).select("_id uniqueId specialId").lean();
@@ -181,6 +181,10 @@ const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, w
     throw new BdError(`These hosts already belong to an agency: ${clash.slice(0, 10).join(", ")}`);
   }
 
+  //the agency also gets its Family page in the app; the owner may not already be in a family
+  const familySvc = require("./family.service");
+  if (await familySvc.membershipOf(owner._id)) throw new BdError("The Agency Owner is already in an agency. They must leave it first.");
+
   const agency = await Agency.create({
     agencyCode: await require("./generateAgencyCode")(),
     name: nickname,
@@ -197,9 +201,26 @@ const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, w
   //hosts among the members join right away
   await Host.updateMany({ userId: { $in: memberIdsObj }, agencyId: null }, { $set: { agencyId: agency._id } });
 
+  let familyResult = null;
+  try {
+    familyResult = await familySvc.createForAgency({ agency, ownerId: owner._id, memberIds: memberIdsObj, bdUserId, image: owner.image || "" });
+  } catch (error) {
+    if (!(error instanceof familySvc.FamilyError)) throw error;
+    //no half-made agency: undo it when the family page cannot be made
+    await Host.updateMany({ agencyId: agency._id }, { $set: { agencyId: null } });
+    await Agency.deleteOne({ _id: agency._id });
+    throw new BdError(error.message);
+  }
+  const skippedIds = new Set((familyResult.skipped || []).map(String));
+  const skipped = members.filter((m) => skippedIds.has(String(m._id))).map((m) => m.specialId || m.uniqueId);
   const { notify } = require("./push.service");
-  notify(owner._id, { title: "🏠 Your agency is ready", body: `${nickname} was opened for you with ${memberIdsObj.length} members.`, type: "BD" });
-  return { agency: { _id: agency._id, name: agency.name, agencyCode: agency.agencyCode }, members: memberIdsObj.length };
+  notify(owner._id, { title: "🏠 Your agency is ready", body: `${nickname} was opened for you with ${memberIdsObj.length} members. Find it under Agency in your profile.`, type: "FAMILY", extra: { familyId: String(familyResult.family._id) } });
+  return {
+    agency: { _id: agency._id, name: agency.name, agencyCode: agency.agencyCode },
+    family: { _id: familyResult.family._id, familyId: familyResult.family.familyId },
+    members: memberIdsObj.length,
+    skipped,
+  };
 };
 
 /** BD Record: agencies of this BD with income, members and salaries between two dates. */

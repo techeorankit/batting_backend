@@ -25,15 +25,15 @@ const newFamilyId = async () => {
     const id = String(crypto.randomInt(100000, 999999));
     if (!(await Family.exists({ familyId: id }))) return id;
   }
-  throw new Error("Could not generate a family id");
+  throw new Error("Could not generate an agency id");
 };
 
 const membershipOf = (userId) => FamilyMember.findOne({ userId }).lean();
 
 const create = async ({ userId, name, announcement, image, requestId }) => {
   const clean = String(name || "").trim().slice(0, 30);
-  if (clean.length < 2) throw new FamilyError("Family name must have at least 2 characters.");
-  if (await membershipOf(userId)) throw new FamilyError("Leave your current family first.");
+  if (clean.length < 2) throw new FamilyError("Agency name must have at least 2 characters.");
+  if (await membershipOf(userId)) throw new FamilyError("Leave your current agency first.");
 
   const cost = await createCost();
   if (cost > 0) {
@@ -51,7 +51,7 @@ const create = async ({ userId, name, announcement, image, requestId }) => {
     await FamilyMember.create({ familyId: family._id, userId, role: "owner" });
   } catch (error) {
     await Family.deleteOne({ _id: family._id }); //raced with another join
-    throw new FamilyError("Leave your current family first.");
+    throw new FamilyError("Leave your current agency first.");
   }
   await User.updateOne({ _id: userId }, { $set: { familyId: family._id } });
   return family;
@@ -68,9 +68,9 @@ const list = async ({ tab = "recommend", search = "", start = 1, limit = 20 }) =
 };
 
 const detail = async ({ familyId, viewerId }) => {
-  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid family.");
+  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
   const family = await Family.findOne({ _id: familyId, isDisbanded: false }).populate("ownerId", "_id name image uniqueId").lean();
-  if (!family) throw new FamilyError("Family not found.");
+  if (!family) throw new FamilyError("Agency not found.");
   const [members, me, pending] = await Promise.all([
     FamilyMember.find({ familyId }).sort({ role: 1, createdAt: 1 }).populate("userId", MEMBER_FIELDS).lean(),
     FamilyMember.findOne({ familyId, userId: viewerId }).lean(),
@@ -86,21 +86,21 @@ const detail = async ({ familyId, viewerId }) => {
 };
 
 const apply = async ({ userId, familyId }) => {
-  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid family.");
-  if (await membershipOf(userId)) throw new FamilyError("Leave your current family first.");
+  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
+  if (await membershipOf(userId)) throw new FamilyError("Leave your current agency first.");
   const family = await Family.findOne({ _id: familyId, isDisbanded: false }).lean();
-  if (!family) throw new FamilyError("Family not found.");
-  if (family.memberCount >= family.maxMembers) throw new FamilyError("This family is full.");
+  if (!family) throw new FamilyError("Agency not found.");
+  if (family.memberCount >= family.maxMembers) throw new FamilyError("This agency is full.");
   const existing = await FamilyApplication.findOne({ familyId, userId, status: "pending" }).lean();
   if (existing) return existing;
   const app = await FamilyApplication.create({ familyId, userId });
-  notify(family.ownerId, { title: "👑 New family application", body: `${await nameOf(userId)} wants to join ${family.name}`, type: "FAMILY", extra: { familyId: String(family._id) } });
+  notify(family.ownerId, { title: "👑 New agency application", body: `${await nameOf(userId)} wants to join ${family.name}`, type: "FAMILY", extra: { familyId: String(family._id) } });
   return app;
 };
 
 const requireManager = async (userId, familyId) => {
   const m = await FamilyMember.findOne({ userId, familyId }).lean();
-  if (!m || m.role === "member") throw new FamilyError("Only the family owner or admins can do this.");
+  if (!m || m.role === "member") throw new FamilyError("Only the agency owner or admins can do this.");
   return m;
 };
 
@@ -118,26 +118,26 @@ const decide = async ({ userId, applicationId, accept }) => {
 
   if (!accept) {
     await FamilyApplication.updateOne({ _id: app._id }, { $set: { status: "rejected", decidedBy: userId } });
-    notify(app.userId, { title: "Family application", body: "Your family application was declined.", type: "FAMILY", extra: { familyId: String(app.familyId) } });
+    notify(app.userId, { title: "Agency application", body: "Your agency application was declined.", type: "FAMILY", extra: { familyId: String(app.familyId) } });
     return { accepted: false };
   }
 
   //seat is reserved atomically so the family never goes over maxMembers
   const fam = await Family.findOneAndUpdate({ _id: app.familyId, isDisbanded: false, $expr: { $lt: ["$memberCount", "$maxMembers"] } }, { $inc: { memberCount: 1 } }, { new: true }).lean();
-  if (!fam) throw new FamilyError("This family is full.");
+  if (!fam) throw new FamilyError("This agency is full.");
   try {
     await FamilyMember.create({ familyId: app.familyId, userId: app.userId, role: "member" });
   } catch (error) {
     await Family.updateOne({ _id: app.familyId }, { $inc: { memberCount: -1 } });
     await FamilyApplication.updateOne({ _id: app._id }, { $set: { status: "rejected", decidedBy: userId } });
-    throw new FamilyError("This user already joined another family.");
+    throw new FamilyError("This user already joined another agency.");
   }
   await Promise.all([
     FamilyApplication.updateOne({ _id: app._id }, { $set: { status: "accepted", decidedBy: userId } }),
     FamilyApplication.updateMany({ userId: app.userId, status: "pending", _id: { $ne: app._id } }, { $set: { status: "rejected" } }),
     User.updateOne({ _id: app.userId }, { $set: { familyId: app.familyId } }),
   ]);
-  notify(app.userId, { title: "🎉 Welcome to the family!", body: `You joined ${fam.name}.`, type: "FAMILY", extra: { familyId: String(app.familyId) } });
+  notify(app.userId, { title: "🎉 Welcome to the agency!", body: `You joined ${fam.name}.`, type: "FAMILY", extra: { familyId: String(app.familyId) } });
   return { accepted: true };
 };
 
@@ -152,7 +152,7 @@ const removeMember = async (familyId, memberUserId) => {
 //owner leaving disbands the family
 const leave = async ({ userId }) => {
   const me = await membershipOf(userId);
-  if (!me) throw new FamilyError("You are not in a family.");
+  if (!me) throw new FamilyError("You are not in an agency.");
   if (me.role === "owner") {
     const memberIds = await FamilyMember.find({ familyId: me.familyId }).distinct("userId");
     await Promise.all([
@@ -169,7 +169,7 @@ const leave = async ({ userId }) => {
 
 const kick = async ({ userId, memberUserId }) => {
   const me = await membershipOf(userId);
-  if (!me || me.role === "member") throw new FamilyError("Only the family owner or admins can do this.");
+  if (!me || me.role === "member") throw new FamilyError("Only the agency owner or admins can do this.");
   const target = await FamilyMember.findOne({ familyId: me.familyId, userId: memberUserId }).lean();
   if (!target) throw new FamilyError("Member not found.");
   if (target.role === "owner" || (me.role === "admin" && target.role === "admin")) throw new FamilyError("You cannot remove this member.");
@@ -185,7 +185,7 @@ const setAdmin = async ({ userId, memberUserId, isAdmin }) => {
 
 const update = async ({ userId, name, announcement, image }) => {
   const me = await membershipOf(userId);
-  if (!me || me.role === "member") throw new FamilyError("Only the family owner or admins can do this.");
+  if (!me || me.role === "member") throw new FamilyError("Only the agency owner or admins can do this.");
   const set = {};
   if (name !== undefined && String(name).trim().length >= 2) set.name = String(name).trim().slice(0, 30);
   if (announcement !== undefined) set.announcement = String(announcement).trim().slice(0, 300);
@@ -199,4 +199,44 @@ const addContribution = async (userId, coins) => {
   if (me && coins > 0) await Family.updateOne({ _id: me.familyId }, { $inc: { contribution: coins } });
 };
 
-module.exports = { FamilyError, create, list, detail, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };
+/**
+ * The app page of an agency a BD opened (BD Center): owner + members join it at once. Members who already
+ * belong to another family are left out of it (they stay agency members) and are returned in "skipped".
+ */
+const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "" }) => {
+  if (await membershipOf(ownerId)) throw new FamilyError("The Agency Owner is already in an agency. They must leave it first.");
+  const busy = new Set((await FamilyMember.find({ userId: { $in: memberIds } }).select("userId").lean()).map((m) => String(m.userId)));
+  const joining = memberIds.filter((id) => !busy.has(String(id)) && String(id) !== String(ownerId));
+  const family = await Family.create({
+    familyId: await newFamilyId(),
+    name: String(agency.name || "Agency").trim().slice(0, 30),
+    image,
+    ownerId,
+    agencyId: agency._id,
+    bdUserId,
+    memberCount: 1 + joining.length,
+    maxMembers: Math.max(20, 1 + joining.length + 20),
+  });
+  const rows = [{ familyId: family._id, userId: ownerId, role: "owner" }, ...joining.map((userId) => ({ familyId: family._id, userId, role: "member" }))];
+  let added = [];
+  try {
+    added = await FamilyMember.insertMany(rows, { ordered: false });
+  } catch (error) {
+    //someone joined another family in the meantime: keep the rows that went in
+    added = error?.insertedDocs || [];
+    if (!added.some((r) => String(r.userId) === String(ownerId))) {
+      await FamilyMember.deleteMany({ familyId: family._id });
+      await Family.deleteOne({ _id: family._id });
+      throw new FamilyError("The Agency Owner is already in an agency. They must leave it first.");
+    }
+  }
+  const inFamily = added.map((r) => r.userId);
+  await Promise.all([
+    Family.updateOne({ _id: family._id }, { $set: { memberCount: inFamily.length } }),
+    User.updateMany({ _id: { $in: inFamily } }, { $set: { familyId: family._id } }),
+  ]);
+  const inSet = new Set(inFamily.map(String));
+  return { family, skipped: memberIds.filter((id) => !inSet.has(String(id)) && String(id) !== String(ownerId)) };
+};
+
+module.exports = { FamilyError, createForAgency, create, list, detail, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };

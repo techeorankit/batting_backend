@@ -347,7 +347,20 @@ test("BD Center: a BD opens an agency with owner + members; the record shows inc
   const agency = await Agency.findById(r.agency._id).lean();
   assert.equal(String(agency.bdUserId), String(theBd._id));
   assert.equal(String((await Host.findById(host._id).lean()).agencyId), String(agency._id));
-  await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: m.map((u) => u.uniqueId) }), /already owns an agency/);
+  //the agency has its Family page with the owner and all members
+  const Family = require("../models/family.model");
+  const fam = await Family.findById(r.family._id).lean();
+  assert.equal(String(fam.agencyId), String(agency._id));
+  assert.equal(fam.memberCount, 5);
+  assert.equal(String((await User.findById(m[2]._id).lean()).familyId), String(fam._id));
+  await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: m.map((u) => u.uniqueId) }), /already in an agency|already owns an agency/);
+  //a member already in a family stays out of the new page but joins the agency
+  const owner2 = await user("FamOwner2");
+  const extra = await Promise.all([1, 2, 3].map((i) => user(`Mem2${i}`)));
+  await require("../models/familyMember.model").create({ familyId: fam._id, userId: extra[0]._id, role: "member" });
+  const r2 = await bd.createAgencyByBd({ bdUserId: theBd._id, ownerId: owner2.uniqueId, ownerNickname: "Second", whatsapp: "+923001234568", memberIds: extra.map((u) => u.uniqueId) });
+  assert.deepEqual(r2.skipped, [extra[0].uniqueId]);
+  assert.equal((await Family.findById(r2.family._id).lean()).memberCount, 3);
 
   await History.create({ uniqueId: "BDH-1", type: 10, userId: m[1]._id, hostId: host._id, agencyId: agency._id, userCoin: 1000, hostCoin: 900, agencyCoin: 200, date: "" });
   const rec = await bd.record({ bdUserId: theBd._id });

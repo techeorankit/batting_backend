@@ -191,7 +191,7 @@ test("family: paid creation, apply + accept, capacity, owner leaving disbands", 
   const before = await balance(a);
   const fam = await family.create({ userId: a._id, name: "Royal Cafe", requestId: "f1" });
   assert.equal(await balance(a), before - 100);
-  await assert.rejects(family.create({ userId: a._id, name: "Second", requestId: "f2" }), /Leave your current family/);
+  await assert.rejects(family.create({ userId: a._id, name: "Second", requestId: "f2" }), /Leave your current agency/);
 
   const app = await family.apply({ userId: b._id, familyId: fam._id });
   await assert.rejects(family.decide({ userId: c._id, applicationId: app._id, accept: true }), /owner or admins/);

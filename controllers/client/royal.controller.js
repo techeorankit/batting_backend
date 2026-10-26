@@ -210,7 +210,8 @@ exports.bdRecord = handle("bdRecord", (req) => bdSvc.record({ bdUserId: me(req),
 exports.bdCreateAgency = handle("bdCreateAgency", async (req) => {
   const b = req.body || {};
   const r = await bdSvc.createAgencyByBd({ bdUserId: me(req), ownerId: b.ownerId, ownerNickname: b.ownerNickname, memberIds: b.memberIds, whatsapp: b.whatsapp });
-  return { __message: `Agency "${r.agency.name}" created with ${r.members} members.`, data: r };
+  const skippedNote = r.skipped?.length ? ` Already in another agency, so not added to this one's member list: ${r.skipped.join(", ")}.` : "";
+  return { __message: `Agency "${r.agency.name}" created with ${r.members} members.${skippedNote}`, data: r };
 });
 
 // ───────── Account & Password ─────────
