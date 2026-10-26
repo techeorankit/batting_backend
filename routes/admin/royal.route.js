@@ -79,5 +79,6 @@ route.patch("/seller/trade", checkPermission(MODULES.COIN_SELLER), access, C.adj
 route.post("/seller/register", checkPermission(MODULES.COIN_SELLER), access, C.registerSeller);
 route.patch("/seller/update", checkPermission(MODULES.COIN_SELLER), access, C.updateSeller);
 route.patch("/seller/reset", checkPermission(MODULES.COIN_SELLER), access, C.resetSeller);
+route.delete("/seller/delete", checkPermission(MODULES.COIN_SELLER), access, C.deleteSeller);
 
 module.exports = route;

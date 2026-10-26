@@ -400,6 +400,13 @@ exports.adjustSellerTrade = wrap("adjustSellerTrade", async (req, res) => {
 });
 
 //coin reset: a seller's Balance, Trade Account or both back to 0
+//delete a seller: coins cleared, seller roles and licence removed
+exports.deleteSeller = sellerAction("deleteSeller", async (req) => {
+  const r = await sellerSvc.removeSeller({ actor: roleSvc.actorOf(req), ip: req.ip, userId: req.query.userId, note: req.query.note });
+  await roleSvc.audit(roleSvc.actorOf(req), "seller.delete", "User", r.userId, { cleared: r.cleared }, req.ip);
+  return { __message: "Seller deleted.", row: r };
+});
+
 exports.resetSeller = sellerAction("resetSeller", async (req) => {
   const b = req.body || {};
   const account = ["balance", "trade"].includes(b.account) ? b.account : "all";

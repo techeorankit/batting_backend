@@ -386,4 +386,16 @@ const updateLicence = async ({ actor, ip, id, userId, fields = {} }) => {
   return rowOf(doc.toObject(), await User.findById(user._id).select(USER_COLS).lean());
 };
 
-module.exports = { SellerError, roleOf, totalOf, info, transfer, records, adjustTrade, adjustAccount, resetAccount, setWhatsapp, rechargeBalance, sellers, adminList, register, updateLicence };
+/** Deletes a seller: remaining Balance / Trade coins are cleared (logged), the seller roles and the licence removed. */
+const removeSeller = async ({ actor, ip, userId, note = "" }) => {
+  if (!mongoose.Types.ObjectId.isValid(userId)) throw new SellerError("Invalid user.");
+  const [user, licence] = await Promise.all([User.findById(userId).select("_id displayRoles").lean(), CoinSeller.findOne({ userId }).lean()]);
+  if (!user) throw new SellerError("User not found.");
+  if (!roleOf(user) && !licence) throw new SellerError("This user is not a coin seller.");
+  const { cleared } = await resetAccount({ userId, account: "all", note: (String(note || "").trim() || "Seller deleted by admin").slice(0, 200) });
+  await revokeSellerRoles(user._id, Object.values(ROLE_OF_TYPE), actor, ip);
+  if (licence) await CoinSeller.deleteOne({ _id: licence._id });
+  return { userId: user._id, cleared };
+};
+
+module.exports = { SellerError, roleOf, totalOf, info, transfer, records, adjustTrade, adjustAccount, resetAccount, setWhatsapp, rechargeBalance, sellers, adminList, register, updateLicence, removeSeller };

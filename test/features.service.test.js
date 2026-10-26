@@ -183,6 +183,20 @@ test("coin seller: total of switched-on accounts, admin coin reset, own WhatsApp
   assert.equal((await seller.info(agent._id)).whatsapp, "+923001112223");
   await assert.rejects(seller.setWhatsapp({ userId: plain._id, whatsapp: "+923001112223" }), /Only coin sellers/);
 
+  //delete: coins cleared and logged, role and licence gone, no longer in the admin list
+  const CoinSeller = require("../models/coinSeller.model");
+  const gone = await user("Gone");
+  await seller.register({ actor, uniqueId: gone.uniqueId, initialStock: 70, initialBalance: 30 });
+  const del = await seller.removeSeller({ actor, userId: gone._id });
+  assert.deepEqual(del.cleared, { balance: 30, trade: 70 });
+  const after = await User.findById(gone._id).lean();
+  assert.deepEqual([after.tradeCoins, after.sellerCoins, after.displayRoles.includes("coin_seller")], [0, 0, false]);
+  assert.equal(await CoinSeller.countDocuments({ userId: gone._id }), 0);
+  assert.equal((await seller.adminList({ search: gone.uniqueId })).length, 0);
+  await assert.rejects(seller.removeSeller({ actor, userId: gone._id }), /not a coin seller/);
+  //can be registered again later
+  assert.ok((await seller.register({ actor, uniqueId: gone.uniqueId }))._id);
+
   //a seller holding only the role gets a licence when the admin toggles it by userId
   const old = await user("RoleOnly");
   await require("../util/role.service").grantRole({ actor, user: old, role: "coin_seller" });
