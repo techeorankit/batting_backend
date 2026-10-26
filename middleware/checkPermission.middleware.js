@@ -24,6 +24,8 @@ const MODULES = {
   ANNOUNCEMENT: "Announcement",
   ROYAL_SETTINGS: "Royal Settings",
   BD: "BD",
+  COIN_SELLER: "Coin Seller",
+  SETTING: "Setting",
 };
 
 /**
@@ -40,9 +42,11 @@ const METHOD_TO_ACTIONS = {
 };
 
 /**
- * @param {string} module - One of the MODULES values (e.g. MODULES.CATEGORY)
+ * @param {...string} modules - One or more MODULES values; access to any one of them is enough
+ *   (used for endpoints shared by several pages, e.g. user/host history).
  */
-const checkPermission = (module) => {
+const checkPermission = (...modules) => {
+  const module = modules.join(" / ");
   return (req, res, next) => {
     // ── 1. Super-admin bypass ──────────────────────────────────────────────
     if (req.admin) return next();
@@ -59,9 +63,9 @@ const checkPermission = (module) => {
       }
 
       // a. Module check
-      const modulePermission = permissions.find((p) => p.module === module);
+      const modulePermissions = permissions.filter((p) => modules.includes(p.module));
 
-      if (!modulePermission) {
+      if (modulePermissions.length === 0) {
         return res.status(403).json({
           status: false,
           message: `Access denied. You do not have access to the "${module}" module.`,
@@ -70,7 +74,7 @@ const checkPermission = (module) => {
 
       // b. Action check
       const requiredActions = METHOD_TO_ACTIONS[req.method] || [];
-      const grantedActions = modulePermission.actions || [];
+      const grantedActions = modulePermissions.flatMap((p) => p.actions || []);
 
       const hasAction = requiredActions.some((action) => grantedActions.includes(action));
 
