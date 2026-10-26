@@ -45,8 +45,10 @@ const info = async (userId) => {
     last24h: { coins: today[0]?.coins || 0, transfers: today[0]?.count || 0 } };
 };
 
-/** Seller sends `amount` coins to the account with `targetId` (normal or special ID). source: balance | trade */
-const transfer = async ({ userId, targetId, amount, source = "balance", requestId, note = "" }) => {
+/** Seller sends `amount` coins from their Trade Account to the account with `targetId` (normal or special ID). */
+const transfer = async ({ userId, targetId, amount, requestId, note = "" }) => {
+  //sellers sell only from the Trade Account the admin loads, never from their own wallet
+  const source = "trade";
   const coins = Math.floor(Number(amount));
   if (!Number.isFinite(coins) || coins < 1 || coins > MAX_TRANSFER) throw new SellerError("Enter a valid quantity.");
   if (!coin.validRequestId(requestId)) throw new SellerError("requestId is required.");
@@ -57,7 +59,7 @@ const transfer = async ({ userId, targetId, amount, source = "balance", requestI
   const role = roleOf(seller);
   if (!seller || seller.isBlock || !role) throw new SellerError("Only coin sellers can do this.");
   if (await CoinSeller.exists({ userId, isActive: false })) throw new SellerError("Your seller licence is paused. Contact the admin.");
-  const field = source === "trade" ? "tradeCoins" : "coin";
+  const field = "tradeCoins";
 
   const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name").lean();
   if (!target) throw new SellerError("No account with this ID.");
@@ -85,7 +87,7 @@ const transfer = async ({ userId, targetId, amount, source = "balance", requestI
   const debit = await User.findOneAndUpdate({ _id: userId, [field]: { $gte: coins } }, { $inc: { [field]: -coins } }, { new: true, projection: { coin: 1, tradeCoins: 1 } }).lean();
   if (!debit) {
     await History.deleteOne({ _id: out._id });
-    throw new SellerError(source === "trade" ? "Not enough coins in your stock account." : "Not enough coins in your balance.");
+    throw new SellerError("Not enough coins in your Trade Account.");
   }
   //3. credit the customer
   await User.updateOne({ _id: target._id }, { $inc: { coin: coins, rechargedCoins: coins } });

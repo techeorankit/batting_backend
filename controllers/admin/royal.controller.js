@@ -396,3 +396,22 @@ exports.adjustSellerTrade = wrap("adjustSellerTrade", async (req, res) => {
     throw error;
   }
 });
+
+// ───────── Agency applications ─────────
+exports.listAgencyApplications = wrap("listAgencyApplications", async (req, res) => {
+  const { start, limit } = page(req.query);
+  const r = await bdSvc.listAgencyApplications({ status: req.query.status, start, limit });
+  return res.status(200).json({ status: true, message: "Success", total: r.total, data: r.data });
+});
+
+exports.decideAgencyApplication = wrap("decideAgencyApplication", async (req, res) => {
+  try {
+    const approve = req.body?.approve === true || req.body?.approve === "true";
+    const app = await bdSvc.decideAgencyApplication({ id: req.query.id, approve, note: req.body?.note });
+    await roleSvc.audit(roleSvc.actorOf(req), approve ? "agencyApplication.approve" : "agencyApplication.reject", "AgencyApplication", app._id, { agencyName: app.agencyName }, req.ip);
+    return res.status(200).json({ status: true, message: approve ? "Application approved." : "Application rejected.", data: app });
+  } catch (error) {
+    if (error instanceof bdSvc.BdError) return fail(res, error.message);
+    throw error;
+  }
+});

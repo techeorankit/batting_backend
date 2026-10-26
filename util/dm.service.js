@@ -20,12 +20,15 @@ const oid = (id) => new mongoose.Types.ObjectId(String(id));
 /** Follow state between me and someone, and whether I may write to them. */
 const relation = async (me, other) => {
   if (!mongoose.Types.ObjectId.isValid(other)) throw new DmError("Invalid user.");
-  const [iFollow, followsMe, wroteToMe] = await Promise.all([
+  const [iFollow, followsMe, wroteToMe, otherUser] = await Promise.all([
     UserFollow.exists({ followerId: me, followingId: other }),
     UserFollow.exists({ followerId: other, followingId: me }),
     DirectMessage.exists({ key: keyOf(me, other), senderId: oid(other) }),
+    User.findById(other).select("displayRoles").lean(),
   ]);
-  return { isFollowing: Boolean(iFollow), followsMe: Boolean(followsMe), canMessage: String(me) !== String(other) && Boolean(iFollow || wroteToMe) };
+  //coin sellers can be messaged without following (buyers contact them to purchase coins)
+  const isSeller = (otherUser?.displayRoles || []).some((r) => r === "coin_seller" || r === "super_coin_seller");
+  return { isFollowing: Boolean(iFollow), followsMe: Boolean(followsMe), isSeller, canMessage: String(me) !== String(other) && Boolean(iFollow || wroteToMe || isSeller) };
 };
 
 const toJson = (m) => ({ _id: m._id, senderId: m.senderId, receiverId: m.receiverId, text: m.text, clientId: m.clientId || "", readAt: m.readAt, createdAt: m.createdAt });

@@ -59,3 +59,73 @@ const assignAgency = async ({ agencyId, bdUserId }) => {
 };
 
 module.exports = { BdError, isBd, centre, apply, assignAgency };
+
+// ───────── Agency applications (BD Centre → Apply for agency) ─────────
+const AgencyApplication = require("../models/agencyApplication.model");
+
+const cleanText = (v, max) => String(v || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
+
+/** A user asks to open an agency; one open application at a time. */
+const applyAgency = async ({ userId, body = {}, logo = "" }) => {
+  const user = await User.findById(userId).select("isBlock").lean();
+  if (!user || user.isBlock) throw new BdError("User not allowed.");
+  if (await AgencyApplication.exists({ userId, status: "pending" })) throw new BdError("Your agency application is already under review.");
+  const agencyName = cleanText(body.agencyName, 60);
+  const ownerName = cleanText(body.ownerName, 60);
+  const whatsapp = cleanText(body.whatsapp, 30);
+  const email = cleanText(body.email, 100).toLowerCase();
+  const country = cleanText(body.country, 40);
+  if (!agencyName) throw new BdError("Enter the agency name.");
+  if (!ownerName) throw new BdError("Enter the owner's name.");
+  if (!/^\+?[0-9 \-]{7,20}$/.test(whatsapp)) throw new BdError("Enter a valid WhatsApp / phone number.");
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BdError("Enter a valid email.");
+  if (!country) throw new BdError("Enter the country.");
+  const hosts = Math.round(Number(body.expectedHosts || 0));
+  if (!Number.isFinite(hosts) || hosts < 0 || hosts > 100000) throw new BdError("Expected hosts must be a number.");
+  return AgencyApplication.create({
+    userId,
+    agencyName,
+    ownerName,
+    whatsapp,
+    email,
+    country,
+    city: cleanText(body.city, 40),
+    expectedHosts: hosts,
+    experience: cleanText(body.experience, 300),
+    bdUniqueId: cleanText(body.bdUniqueId, 20),
+    message: cleanText(body.message, 500),
+    logo,
+  });
+};
+
+const myAgencyApplications = (userId) => AgencyApplication.find({ userId }).sort({ createdAt: -1 }).limit(10).lean();
+
+const listAgencyApplications = async ({ status = "pending", start = 1, limit = 20 }) => {
+  const filter = ["pending", "approved", "rejected"].includes(status) ? { status } : {};
+  const [data, total] = await Promise.all([
+    AgencyApplication.find(filter).sort({ createdAt: -1 }).skip((start - 1) * limit).limit(limit).populate("userId", "name uniqueId specialId image").lean(),
+    AgencyApplication.countDocuments(filter),
+  ]);
+  return { total, data: data.map(({ userId, ...a }) => ({ ...a, user: userId })) };
+};
+
+const decideAgencyApplication = async ({ id, approve, note }) => {
+  if (!mongoose.Types.ObjectId.isValid(id)) throw new BdError("Invalid application.");
+  const app = await AgencyApplication.findOneAndUpdate(
+    { _id: id, status: "pending" },
+    { $set: { status: approve ? "approved" : "rejected", adminNote: cleanText(note, 300), decidedAt: new Date() } },
+    { new: true },
+  ).lean();
+  if (!app) throw new BdError("Application not found or already decided.");
+  require("./push.service").notify(app.userId, {
+    title: approve ? "🎉 Agency application approved" : "Agency application",
+    body: approve ? `${app.agencyName} was approved. Our team will contact you with your agency login.` : `Your application for ${app.agencyName} was not approved.${app.adminNote ? " " + app.adminNote : ""}`,
+    type: "BD",
+  });
+  return app;
+};
+
+module.exports.applyAgency = applyAgency;
+module.exports.myAgencyApplications = myAgencyApplications;
+module.exports.listAgencyApplications = listAgencyApplications;
+module.exports.decideAgencyApplication = decideAgencyApplication;

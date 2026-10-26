@@ -72,21 +72,24 @@ test("referral: inviter earns once, own code and old accounts are refused", asyn
   assert.equal((await referral.summary(fresh._id)).canApply, false);
 });
 
-test("coin seller: balance and trade transfers are exact and idempotent", async () => {
-  const normal = await user("Seller", { coin: 500, displayRoles: ["coin_seller"] });
+test("coin seller: transfers come only from the trade account, exact and idempotent", async () => {
+  const normal = await user("Seller", { coin: 500, tradeCoins: 500, displayRoles: ["coin_seller"] });
   const superSeller = await user("Super", { coin: 0, tradeCoins: 0, displayRoles: ["super_coin_seller"] });
   const buyer = await user("Buyer");
   const nobody = await user("Nobody", { coin: 100 });
 
   await assert.rejects(seller.transfer({ userId: nobody._id, targetId: buyer.uniqueId, amount: 10, requestId: "x1" }), /Only coin sellers/);
-  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "x2" }), /stock account/);
-  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 501, requestId: "x3" }), /Not enough/);
+  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 501, requestId: "x3" }), /Trade Account/);
 
   const first = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
   const again = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
-  assert.equal(first.coin, 300);
+  assert.equal(first.tradeCoins, 300);
   assert.equal(again.duplicate, true);
-  assert.equal((await coinsOf(buyer)).coin, 200);
+  //the seller's own wallet is never used, even when an old app asks for "balance"
+  await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t2" });
+  const after = await coinsOf(normal);
+  assert.deepEqual([after.coin, after.tradeCoins], [500, 250]);
+  assert.equal((await coinsOf(buyer)).coin, 250);
 
   await assert.rejects(seller.adjustTrade({ userId: nobody._id, amount: 100 }), /not a coin seller/);
   await seller.adjustTrade({ userId: superSeller._id, amount: 1000, note: "top up" });
@@ -97,7 +100,7 @@ test("coin seller: balance and trade transfers are exact and idempotent", async 
   ]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal((await coinsOf(superSeller)).tradeCoins, 300);
-  assert.equal((await coinsOf(buyer)).coin, 900);
+  assert.equal((await coinsOf(buyer)).coin, 950);
 
   const out = await seller.records({ userId: superSeller._id, type: "out" });
   assert.equal(out.length, 1);
@@ -265,7 +268,7 @@ test("direct messages: follow to write, replies allowed, live delivery, unread a
 
   await assert.rejects(dm.send({ senderId: a._id, receiverId: b._id, text: "hi" }), /Follow this user/);
   await UserFollow.create({ followerId: a._id, followingId: b._id });
-  assert.deepEqual(await dm.relation(a._id, b._id), { isFollowing: true, followsMe: false, canMessage: true });
+  assert.deepEqual(await dm.relation(a._id, b._id), { isFollowing: true, followsMe: false, isSeller: false, canMessage: true });
   assert.equal((await dm.relation(b._id, a._id)).canMessage, false);
 
   emitted.length = 0;
@@ -287,4 +290,25 @@ test("direct messages: follow to write, replies allowed, live delivery, unread a
   assert.equal((await dm.markRead({ me: b._id, other: a._id })).read, 2);
   assert.equal((await dm.threads({ me: b._id })).unread, 0);
   await assert.rejects(dm.send({ senderId: a._id, receiverId: a._id, text: "me" }), /yourself/);
+});
+
+test("agency application: validated, one open at a time, decided once; seller list shows WhatsApp", async () => {
+  const bd = require("../util/bd.service");
+  const social = require("../util/social.service");
+  const CoinSeller = require("../models/coinSeller.model");
+  const u = await user("AgencyBoss");
+  await assert.rejects(bd.applyAgency({ userId: u._id, body: { agencyName: "Royal Falcon", ownerName: "Ali", whatsapp: "abc", country: "UAE" } }), /WhatsApp/);
+  const app = await bd.applyAgency({ userId: u._id, body: { agencyName: "Royal Falcon", ownerName: "Ali", whatsapp: "+971 50 1234567", country: "UAE", expectedHosts: 20 } });
+  await assert.rejects(bd.applyAgency({ userId: u._id, body: { agencyName: "X", ownerName: "Y", whatsapp: "+911234567890", country: "IN" } }), /already under review/);
+  assert.equal((await bd.listAgencyApplications({ status: "pending" })).data.some((a) => String(a._id) === String(app._id)), true);
+  await bd.decideAgencyApplication({ id: app._id, approve: true, note: "" });
+  await assert.rejects(bd.decideAgencyApplication({ id: app._id, approve: false }), /already decided/);
+  assert.equal((await bd.myAgencyApplications(u._id))[0].status, "approved");
+
+  const s = await user("ListSeller", { displayRoles: ["super_coin_seller"] });
+  await CoinSeller.create({ userId: s._id, name: "Fast Pay", whatsapp: "+923001112223", type: "super" });
+  const row = (await social.usersWithRole("coin_seller")).find((r) => String(r._id) === String(s._id));
+  assert.equal(row.sellerWhatsapp, "+923001112223");
+  await CoinSeller.updateOne({ userId: s._id }, { $set: { isActive: false } });
+  assert.equal((await social.usersWithRole("coin_seller")).some((r) => String(r._id) === String(s._id)), false);
 });

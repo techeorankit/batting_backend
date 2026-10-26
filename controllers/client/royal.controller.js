@@ -182,7 +182,7 @@ exports.referralApply = handle("referralApply", async (req) => {
 exports.sellerInfo = handle("sellerInfo", (req) => sellerSvc.info(me(req)));
 exports.sellerTransfer = handle("sellerTransfer", async (req) => {
   const b = req.body || {};
-  const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, source: b.source === "trade" ? "trade" : "balance", requestId: b.requestId, note: b.note });
+  const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, requestId: b.requestId, note: b.note });
   return { __message: r.duplicate ? "Already processed." : `Sent ${r.coins} coins to ${r.target.name || "the user"}.`, data: r };
 });
 exports.sellerRecords = handle("sellerRecords", (req) => sellerSvc.records({ userId: me(req), type: req.query.type === "in" ? "in" : "out", ...page(req.query) }));
@@ -197,3 +197,10 @@ exports.dmHistory = handle("dmHistory", (req) => dmSvc.history({ me: me(req), ot
 //REST fallback when the socket is down (same rules and de-duplication as the socket event)
 exports.dmSend = handle("dmSend", (req) => dmSvc.send({ senderId: me(req), receiverId: req.body?.toUserId, text: req.body?.text, clientId: req.body?.clientId }));
 exports.dmRead = handle("dmRead", (req) => dmSvc.markRead({ me: me(req), other: req.body?.userId }));
+
+// ───────── Agency application (BD Centre) ─────────
+exports.agencyApply = handle("agencyApply", async (req) => {
+  const app = await bdSvc.applyAgency({ userId: me(req), body: req.body || {}, logo: filePath(req.file) });
+  return { __message: "Application sent! Our team will review it soon.", data: app };
+});
+exports.agencyApplications = handle("agencyApplications", (req) => bdSvc.myAgencyApplications(me(req)));
