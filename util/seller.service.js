@@ -23,12 +23,15 @@ const ACCOUNTS = { balance: { field: "sellerCoins", label: "Balance" }, trade: {
 //licence switches; sellers without a licence row (role granted directly) have both accounts
 const enabledOf = (licence) => ({ balance: licence ? licence.balanceEnabled !== false : true, trade: licence ? licence.tradeEnabled !== false : true });
 
+//what the seller can sell in total: the coins of every account the admin left switched on
+const totalOf = (user, licence) => Object.entries(ACCOUNTS).reduce((sum, [key, a]) => sum + (enabledOf(licence)[key] ? user?.[a.field] || 0 : 0), 0);
+
 const roleOf = (user) => (user?.displayRoles || []).includes("super_coin_seller") ? "super" : (user?.displayRoles || []).includes("coin_seller") ? "normal" : null;
 
 const info = async (userId) => {
   const [me, licence] = await Promise.all([
     User.findById(userId).select("_id tradeCoins sellerCoins displayRoles").lean(),
-    CoinSeller.findOne({ userId }).select("name parentAgency discountRate commissionRate isActive balanceEnabled tradeEnabled").lean(),
+    CoinSeller.findOne({ userId }).select("name parentAgency whatsapp discountRate commissionRate isActive balanceEnabled tradeEnabled").lean(),
   ]);
   if (!me) throw new SellerError("User not found.");
   const role = licence && !licence.isActive ? null : roleOf(me);
@@ -44,8 +47,13 @@ const info = async (userId) => {
     isSeller: Boolean(role),
     isSuper: role === "super",
     licence: licence ? { name: licence.name, parentAgency: licence.parentAgency, discountRate: licence.discountRate, commissionRate: licence.commissionRate } : null,
+    whatsapp: licence?.whatsapp || "",
     sellerCoins: me.sellerCoins || 0,
     tradeCoins: me.tradeCoins || 0,
+    balanceEnabled: enabledOf(licence).balance,
+    tradeEnabled: enabledOf(licence).trade,
+    //Balance + Trade Account together (only the switched-on ones)
+    totalCoins: totalOf(me, licence),
     //accounts the app shows: switched on by the admin and holding coins
     sources: Object.entries(ACCOUNTS)
       .filter(([key, a]) => enabledOf(licence)[key] && (me[a.field] || 0) > 0)
@@ -167,6 +175,50 @@ const adjustAccount = async ({ userId, amount, account = "trade", note = "" }) =
 
 const adjustTrade = (args) => adjustAccount({ ...args, account: "trade" });
 
+/** Admin: sets a seller's Balance, Trade Account or both ("all") back to 0; each cleared amount is logged. */
+const resetAccount = async ({ userId, account = "all", note = "" }) => {
+  const keys = account === "all" ? Object.keys(ACCOUNTS) : ACCOUNTS[account] ? [account] : null;
+  if (!keys) throw new SellerError("Choose Balance, Trade Account or both.");
+  if (!mongoose.Types.ObjectId.isValid(userId)) throw new SellerError("Invalid user.");
+  const [user, licence] = await Promise.all([User.findById(userId).select("_id displayRoles").lean(), CoinSeller.exists({ userId })]);
+  if (!user) throw new SellerError("User not found.");
+  if (!roleOf(user) && !licence) throw new SellerError("This user is not a coin seller.");
+  //one atomic write; the returned old values are what got cleared
+  const before = await User.findOneAndUpdate({ _id: userId }, { $set: Object.fromEntries(keys.map((k) => [ACCOUNTS[k].field, 0])) }, { new: false, projection: { tradeCoins: 1, sellerCoins: 1 } }).lean();
+  const cleared = {};
+  for (const k of keys) {
+    const coins = before?.[ACCOUNTS[k].field] || 0;
+    cleared[k] = coins;
+    if (!coins) continue;
+    await History.create({
+      uniqueId: await generateHistoryUniqueId(),
+      type: k === "balance" ? HISTORY_TYPE.SELLER_BALANCE_ADMIN : HISTORY_TYPE.SELLER_TRADE_ADMIN,
+      userId,
+      userCoin: -coins,
+      reason: (String(note || "").trim() || "Reset by admin").slice(0, 200),
+      date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+    });
+  }
+  const after = await User.findById(userId).select("tradeCoins sellerCoins").lean();
+  return { cleared, tradeCoins: after?.tradeCoins || 0, sellerCoins: after?.sellerCoins || 0 };
+};
+
+/** Seller: the WhatsApp number buyers see in the Coins Seller List. */
+const setWhatsapp = async ({ userId, whatsapp }) => {
+  const phone = clean(whatsapp, 30);
+  if (phone && !/^\+?[0-9 \-]{7,20}$/.test(phone)) throw new SellerError("Enter a valid WhatsApp number, e.g. +923001234567.");
+  const user = await User.findById(userId).select("_id name displayRoles").lean();
+  const role = roleOf(user);
+  if (!role) throw new SellerError("Only coin sellers can do this.");
+  const licence = await CoinSeller.findOneAndUpdate(
+    { userId: user._id },
+    { $set: { whatsapp: phone }, $setOnInsert: { type: role, name: user.name || "", createdByType: "seller" } },
+    { new: true, upsert: true },
+  ).lean();
+  if (!licence.isActive) throw new SellerError("Your seller licence is paused. Contact the admin.");
+  return { whatsapp: licence.whatsapp };
+};
+
 /** Recharge Online: a paid coin plan goes to the seller's Balance (called after the payment, idempotent per requestId). */
 const rechargeBalance = async ({ userId, coins, price = 0, paymentGateway = "", requestId = "" }) => {
   const amount = Math.round(Number(coins));
@@ -236,6 +288,7 @@ const rowOf = (doc, user) => ({
   tradeEnabled: doc ? doc.tradeEnabled !== false : true,
   sellerCoins: user?.sellerCoins || 0,
   tradeCoins: user?.tradeCoins || 0,
+  totalCoins: totalOf(user, doc),
   createdAt: doc?.createdAt || null,
 });
 
@@ -297,10 +350,21 @@ const register = async ({ actor, ip, uniqueId, type = "normal", name, parentAgen
   return rowOf(doc.toObject(), await User.findById(user._id).select(USER_COLS).lean());
 };
 
-/** Edits a licence; type changes the role, isActive pauses (removes the role) or resumes selling. */
-const updateLicence = async ({ actor, ip, id, fields = {} }) => {
-  if (!mongoose.Types.ObjectId.isValid(id)) throw new SellerError("Invalid licence.");
-  const doc = await CoinSeller.findById(id);
+/** Edits a licence; type changes the role, isActive pauses (removes the role) or resumes selling.
+ *  Sellers that only hold the role (no licence row yet) are addressed by `userId`; their licence is created. */
+const updateLicence = async ({ actor, ip, id, userId, fields = {} }) => {
+  let doc;
+  if (id) {
+    if (!mongoose.Types.ObjectId.isValid(id)) throw new SellerError("Invalid licence.");
+    doc = await CoinSeller.findById(id);
+  } else if (userId && mongoose.Types.ObjectId.isValid(userId)) {
+    doc = await CoinSeller.findOne({ userId });
+    if (!doc) {
+      const holder = await User.findById(userId).select("_id name displayRoles").lean();
+      if (!roleOf(holder)) throw new SellerError("This user is not a coin seller.");
+      doc = new CoinSeller({ userId: holder._id, type: roleOf(holder), name: holder.name || "", createdByType: actor?.type || "admin" });
+    }
+  }
   if (!doc) throw new SellerError("Licence not found.");
   const user = await User.findById(doc.userId).select("_id name uniqueId").lean();
   if (!user) throw new SellerError("User not found.");
@@ -322,4 +386,4 @@ const updateLicence = async ({ actor, ip, id, fields = {} }) => {
   return rowOf(doc.toObject(), await User.findById(user._id).select(USER_COLS).lean());
 };
 
-module.exports = { SellerError, roleOf, info, transfer, records, adjustTrade, adjustAccount, rechargeBalance, sellers, adminList, register, updateLicence };
+module.exports = { SellerError, roleOf, totalOf, info, transfer, records, adjustTrade, adjustAccount, resetAccount, setWhatsapp, rechargeBalance, sellers, adminList, register, updateLicence };

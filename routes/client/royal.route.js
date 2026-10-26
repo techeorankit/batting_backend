@@ -99,6 +99,7 @@ route.post("/referral/apply", ...guard, C.referralApply);
 route.get("/seller/info", ...guard, C.sellerInfo);
 route.post("/seller/transfer", ...guard, C.sellerTransfer);
 route.get("/seller/records", ...guard, C.sellerRecords);
+route.patch("/seller/whatsapp", ...guard, C.sellerWhatsapp);
 
 //User-to-user chat (live delivery over socket.io: dmAuth / dmSend / dmMessage)
 route.get("/social/relation", ...guard, C.socialRelation);

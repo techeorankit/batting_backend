@@ -152,6 +152,47 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
   assert.ok((await seller.adminList({ search: agent.uniqueId })).some((r) => r.name === "Dubai Fast Pay"));
 });
 
+test("coin seller: total of switched-on accounts, admin coin reset, own WhatsApp, role-only seller toggled", async () => {
+  const actor = { type: "admin", id: new mongoose.Types.ObjectId(), email: "admin@test" };
+  const agent = await user("Mixer");
+  const row = await seller.register({ actor, uniqueId: agent.uniqueId, initialStock: 300, initialBalance: 200 });
+  assert.equal((await seller.info(agent._id)).totalCoins, 500);
+  assert.equal(row.totalCoins, 500);
+  //Trade Account switched off: only the Balance counts
+  await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: false } });
+  const info = await seller.info(agent._id);
+  assert.equal(info.totalCoins, 200);
+  assert.equal(info.tradeEnabled, false);
+  await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: true } });
+
+  //reset one account, then everything; each clear is logged
+  const r1 = await seller.resetAccount({ userId: agent._id, account: "trade" });
+  assert.deepEqual(r1.cleared, { trade: 300 });
+  assert.equal(r1.sellerCoins, 200);
+  const r2 = await seller.resetAccount({ userId: agent._id, account: "all", note: "audit" });
+  assert.deepEqual(r2.cleared, { balance: 200, trade: 0 });
+  assert.equal((await seller.info(agent._id)).totalCoins, 0);
+  const logs = await History.find({ userId: agent._id, userCoin: { $lt: 0 } }).lean();
+  assert.deepEqual(logs.map((h) => h.userCoin).sort((a, b) => a - b), [-300, -200]);
+  const plain = await user("NotSeller");
+  await assert.rejects(seller.resetAccount({ userId: plain._id }), /not a coin seller/);
+
+  //the seller sets the WhatsApp buyers see
+  await assert.rejects(seller.setWhatsapp({ userId: agent._id, whatsapp: "call me" }), /valid WhatsApp/);
+  assert.equal((await seller.setWhatsapp({ userId: agent._id, whatsapp: "+923001112223" })).whatsapp, "+923001112223");
+  assert.equal((await seller.info(agent._id)).whatsapp, "+923001112223");
+  await assert.rejects(seller.setWhatsapp({ userId: plain._id, whatsapp: "+923001112223" }), /Only coin sellers/);
+
+  //a seller holding only the role gets a licence when the admin toggles it by userId
+  const old = await user("RoleOnly");
+  await require("../util/role.service").grantRole({ actor, user: old, role: "coin_seller" });
+  assert.ok((await User.findById(old._id).lean()).displayRoles.includes("coin_seller"));
+  const off = await seller.updateLicence({ actor, userId: old._id, fields: { isActive: false } });
+  assert.equal(off.isActive, false);
+  assert.ok(off._id);
+  assert.equal((await User.findById(old._id).lean()).displayRoles.includes("coin_seller"), false);
+});
+
 test("special ID: one owner at a time, shown as the user's ID once equipped", async () => {
   const item = await StoreItem.create({ category: "special_id", name: "888888", price: 100, durationDays: 30 });
   const rich = await user("Rich", { coin: 1000 });

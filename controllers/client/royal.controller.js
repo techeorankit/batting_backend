@@ -185,6 +185,7 @@ exports.sellerTransfer = handle("sellerTransfer", async (req) => {
   const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, source: b.source === "balance" ? "balance" : "trade", requestId: b.requestId, note: b.note });
   return { __message: r.duplicate ? "Already processed." : `Sent ${r.coins} coins to ${r.target.name || "the user"}.`, data: r };
 });
+exports.sellerWhatsapp = handle("sellerWhatsapp", async (req) => ({ __message: "WhatsApp saved.", data: await sellerSvc.setWhatsapp({ userId: me(req), whatsapp: req.body?.whatsapp }) }));
 exports.sellerRecords = handle("sellerRecords", (req) => sellerSvc.records({ userId: me(req), type: ["in", "recharge"].includes(req.query.type) ? req.query.type : "out", ...page(req.query) }));
 
 // ───────── Weekly Star ─────────

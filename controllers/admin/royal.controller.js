@@ -381,7 +381,7 @@ exports.registerSeller = sellerAction("registerSeller", async (req) => {
 });
 
 exports.updateSeller = sellerAction("updateSeller", async (req) => {
-  const row = await sellerSvc.updateLicence({ actor: roleSvc.actorOf(req), ip: req.ip, id: req.query.id, fields: req.body || {} });
+  const row = await sellerSvc.updateLicence({ actor: roleSvc.actorOf(req), ip: req.ip, id: req.query.id, userId: req.query.userId, fields: req.body || {} });
   await roleSvc.audit(roleSvc.actorOf(req), "seller.update", "User", row.user?._id, { changed: Object.keys(req.body || {}) }, req.ip);
   return { __message: "Seller updated.", row };
 });
@@ -397,6 +397,16 @@ exports.adjustSellerTrade = wrap("adjustSellerTrade", async (req, res) => {
     if (error instanceof sellerSvc.SellerError) return fail(res, error.message);
     throw error;
   }
+});
+
+//coin reset: a seller's Balance, Trade Account or both back to 0
+exports.resetSeller = sellerAction("resetSeller", async (req) => {
+  const b = req.body || {};
+  const account = ["balance", "trade"].includes(b.account) ? b.account : "all";
+  const r = await sellerSvc.resetAccount({ userId: b.userId, account, note: b.note });
+  await roleSvc.audit(roleSvc.actorOf(req), "seller.reset", "User", b.userId, { account, cleared: r.cleared, note: String(b.note || "") }, req.ip);
+  const total = Object.values(r.cleared).reduce((s, v) => s + v, 0);
+  return { __message: total ? `${total} coins cleared.` : "Already at 0.", row: r };
 });
 
 // ───────── Agency applications ─────────
