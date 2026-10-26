@@ -96,6 +96,13 @@ route.get("/seller/info", ...guard, C.sellerInfo);
 route.post("/seller/transfer", ...guard, C.sellerTransfer);
 route.get("/seller/records", ...guard, C.sellerRecords);
 
+//User-to-user chat (live delivery over socket.io: dmAuth / dmSend / dmMessage)
+route.get("/social/relation", ...guard, C.socialRelation);
+route.get("/dm/threads", ...guard, C.dmThreads);
+route.get("/dm/history", ...guard, C.dmHistory);
+route.post("/dm/send", ...guard, C.dmSend);
+route.post("/dm/read", ...guard, C.dmRead);
+
 //Weekly Star
 route.get("/star", ...guard, C.weeklyStar);
 

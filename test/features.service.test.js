@@ -254,3 +254,37 @@ test("mic PK: gifts to either side raise its score", async () => {
   assert.equal(end.data.winner, String(a._id));
   assert.equal(extras.pkState(await VoiceRoom.findById(room._id).lean()), null);
 });
+
+test("direct messages: follow to write, replies allowed, live delivery, unread and read", async () => {
+  const UserFollow = require("../models/userFollow.model");
+  const DirectMessage = require("../models/directMessage.model");
+  const DmThread = require("../models/dmThread.model");
+  const dm = require("../util/dm.service");
+  await Promise.all([DirectMessage.init(), DmThread.init(), UserFollow.init()]);
+  const [a, b] = await Promise.all([user("DmA"), user("DmB")]);
+
+  await assert.rejects(dm.send({ senderId: a._id, receiverId: b._id, text: "hi" }), /Follow this user/);
+  await UserFollow.create({ followerId: a._id, followingId: b._id });
+  assert.deepEqual(await dm.relation(a._id, b._id), { isFollowing: true, followsMe: false, canMessage: true });
+  assert.equal((await dm.relation(b._id, a._id)).canMessage, false);
+
+  emitted.length = 0;
+  const first = await dm.send({ senderId: a._id, receiverId: b._id, text: "  hello  ", clientId: "c1" });
+  assert.equal(first.message.text, "hello");
+  assert.ok(emitted.some((e) => e.event === "dmMessage"));
+  assert.equal((await dm.send({ senderId: a._id, receiverId: b._id, text: "hello", clientId: "c1" })).duplicate, true);
+
+  //b does not follow a, but may answer
+  assert.equal((await dm.relation(b._id, a._id)).canMessage, true);
+  await dm.send({ senderId: b._id, receiverId: a._id, text: "hey!" });
+  await dm.send({ senderId: a._id, receiverId: b._id, text: "how are you" });
+
+  const inboxB = await dm.threads({ me: b._id });
+  assert.equal(inboxB.unread, 2);
+  assert.equal(inboxB.threads[0].lastText, "how are you");
+  const h = await dm.history({ me: b._id, other: a._id });
+  assert.deepEqual(h.messages.map((m) => m.text), ["how are you", "hey!", "hello"]);
+  assert.equal((await dm.markRead({ me: b._id, other: a._id })).read, 2);
+  assert.equal((await dm.threads({ me: b._id })).unread, 0);
+  await assert.rejects(dm.send({ senderId: a._id, receiverId: a._id, text: "me" }), /yourself/);
+});

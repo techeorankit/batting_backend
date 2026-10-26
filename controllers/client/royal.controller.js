@@ -9,6 +9,7 @@ const cpRankSvc = require("../../util/cpRank.service");
 const referralSvc = require("../../util/referral.service");
 const sellerSvc = require("../../util/seller.service");
 const starSvc = require("../../util/weeklyStar.service");
+const dmSvc = require("../../util/dm.service");
 const Announcement = require("../../models/announcement.model");
 const economySvc = require("../../util/economy.service");
 const bdSvc = require("../../util/bd.service");
@@ -23,7 +24,7 @@ const removeUploads = (req) => {
   list.forEach((f) => deleteFile(f));
 };
 
-const KNOWN_ERRORS = [economySvc.EconomyError, bdSvc.BdError, complaintSvc.ComplaintError, storeSvc.StoreError, membershipSvc.MembershipError, medalSvc.MedalError, socialSvc.SocialError, momentSvc.MomentError, familySvc.FamilyError, cpSvc.CpError, cpRankSvc.CpRankError, referralSvc.ReferralError, sellerSvc.SellerError, starSvc.StarError];
+const KNOWN_ERRORS = [economySvc.EconomyError, bdSvc.BdError, complaintSvc.ComplaintError, storeSvc.StoreError, membershipSvc.MembershipError, medalSvc.MedalError, socialSvc.SocialError, momentSvc.MomentError, familySvc.FamilyError, cpSvc.CpError, cpRankSvc.CpRankError, referralSvc.ReferralError, sellerSvc.SellerError, starSvc.StarError, dmSvc.DmError];
 
 const page = (q) => ({ start: Math.max(1, parseInt(q.start) || 1), limit: Math.min(50, Math.max(1, parseInt(q.limit) || 20)) });
 
@@ -188,3 +189,11 @@ exports.sellerRecords = handle("sellerRecords", (req) => sellerSvc.records({ use
 
 // ───────── Weekly Star ─────────
 exports.weeklyStar = handle("weeklyStar", (req) => starSvc.board({ tab: String(req.query.tab || "this") }));
+
+// ───────── User-to-user chat ─────────
+exports.socialRelation = handle("socialRelation", (req) => dmSvc.relation(me(req), req.query.userId));
+exports.dmThreads = handle("dmThreads", (req) => dmSvc.threads({ me: me(req) }));
+exports.dmHistory = handle("dmHistory", (req) => dmSvc.history({ me: me(req), other: req.query.userId, before: req.query.before }));
+//REST fallback when the socket is down (same rules and de-duplication as the socket event)
+exports.dmSend = handle("dmSend", (req) => dmSvc.send({ senderId: me(req), receiverId: req.body?.toUserId, text: req.body?.text, clientId: req.body?.clientId }));
+exports.dmRead = handle("dmRead", (req) => dmSvc.markRead({ me: me(req), other: req.body?.userId }));

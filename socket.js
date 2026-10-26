@@ -31,6 +31,8 @@ const { RtcTokenBuilder, RtcRole } = require("agora-access-token");
 
 //voice party rooms
 const registerVoiceRoomEvents = require("./socket/voiceRoom.socket");
+//user-to-user chat
+const registerDmEvents = require("./socket/dm.socket");
 const VoiceRoom = require("./models/voiceRoom.model");
 const VoiceRoomMember = require("./models/voiceRoomMember.model");
 
@@ -58,6 +60,7 @@ io.on("connection", async (socket) => {
   console.log("Socket connected with:", id);
 
   registerVoiceRoomEvents(socket);
+  registerDmEvents(socket);
 
   if (globalRoom) {
     if (!socket.rooms.has(globalRoom)) {
