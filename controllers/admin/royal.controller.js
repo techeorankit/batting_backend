@@ -209,7 +209,7 @@ const BdApplication = require("../../models/bdApplication.model");
 const Agency = require("../../models/agency.model");
 const bdSvc = require("../../util/bd.service");
 
-const CONFIG_NUMBERS = ["giftDiamondPercent", "coinsPerDiamond", "minExchangeDiamonds", "familyCreateCoins", "cpInviteCoins", "bdCommissionPercent", "wheelDailySpins", "referralCoins", "referralWindowDays"];
+const CONFIG_NUMBERS = ["giftDiamondPercent", "coinsPerDiamond", "minExchangeDiamonds", "familyCreateCoins", "cpInviteCoins", "bdCommissionPercent", "bdAgencyCommission", "bdAgencyMinMembers", "wheelDailySpins", "referralCoins", "referralWindowDays"];
 const CONFIG_STRINGS = ["ownerWhatsapp", "ownerEmail", "ownerTelegram", "ownerNote", "bdApplyNote", "cpRules", "starRules"];
 const Gift = require("../../models/gift.model");
 

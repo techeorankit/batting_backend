@@ -204,3 +204,11 @@ exports.agencyApply = handle("agencyApply", async (req) => {
   return { __message: "Application sent! Our team will review it soon.", data: app };
 });
 exports.agencyApplications = handle("agencyApplications", (req) => bdSvc.myAgencyApplications(me(req)));
+
+// ───────── BD Record / BD Center ─────────
+exports.bdRecord = handle("bdRecord", (req) => bdSvc.record({ bdUserId: me(req), from: req.query.from, to: req.query.to }));
+exports.bdCreateAgency = handle("bdCreateAgency", async (req) => {
+  const b = req.body || {};
+  const r = await bdSvc.createAgencyByBd({ bdUserId: me(req), ownerId: b.ownerId, ownerNickname: b.ownerNickname, memberIds: b.memberIds, whatsapp: b.whatsapp });
+  return { __message: `Agency "${r.agency.name}" created with ${r.members} members.`, data: r };
+});

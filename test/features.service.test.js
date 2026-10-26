@@ -312,3 +312,38 @@ test("agency application: validated, one open at a time, decided once; seller li
   await CoinSeller.updateOne({ userId: s._id }, { $set: { isActive: false } });
   assert.equal((await social.usersWithRole("coin_seller")).some((r) => String(r._id) === String(s._id)), false);
 });
+
+test("BD Center: a BD opens an agency with owner + members; the record shows income and salaries", async () => {
+  const bd = require("../util/bd.service");
+  const Agency = require("../models/agency.model");
+  const Host = require("../models/host.model");
+  global.settingJSON = { minCoinsToConvert: 100, currency: { symbol: "$" } };
+  const theBd = await user("TheBd", { displayRoles: ["bd"] });
+  const notBd = await user("NotBd");
+  const owner = await user("FamOwner");
+  const m = await Promise.all([1, 2, 3, 4].map((i) => user(`Mem${i}`)));
+  const host = await Host.create({ name: "H", userId: m[0]._id, status: 2 });
+
+  const base = { ownerId: owner.uniqueId, ownerNickname: "Royal Family", whatsapp: "+923001234567" };
+  await assert.rejects(bd.createAgencyByBd({ bdUserId: notBd._id, ...base, memberIds: m.map((u) => u.uniqueId) }), /Only BDs/);
+  await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: [m[0].uniqueId, m[1].uniqueId] }), /at least 3/);
+  await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: `${m[0].uniqueId}\n${m[1].uniqueId}\n99999999` }), /not found: 99999999/);
+
+  const r = await bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: m.map((u) => u.uniqueId).join("\n") });
+  assert.equal(r.members, 4);
+  const agency = await Agency.findById(r.agency._id).lean();
+  assert.equal(String(agency.bdUserId), String(theBd._id));
+  assert.equal(String((await Host.findById(host._id).lean()).agencyId), String(agency._id));
+  await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: m.map((u) => u.uniqueId) }), /already owns an agency/);
+
+  await History.create({ uniqueId: "BDH-1", type: 10, userId: m[1]._id, hostId: host._id, agencyId: agency._id, userCoin: 1000, hostCoin: 900, agencyCoin: 200, date: "" });
+  const rec = await bd.record({ bdUserId: theBd._id });
+  const row = rec.agencies.find((a) => String(a._id) === String(agency._id));
+  assert.equal(row.income, 900);
+  assert.equal(row.members, 4);
+  assert.equal(row.agentSalary, 2); //200 coins at 100 coins per $
+  assert.equal(rec.totals.newAgencies >= 1, true);
+  assert.equal(rec.totals.hosts, 1);
+  await assert.rejects(bd.record({ bdUserId: notBd._id }), /Only BDs/);
+  global.settingJSON = {};
+});

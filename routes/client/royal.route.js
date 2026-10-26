@@ -75,6 +75,8 @@ route.post("/game/wheel/spin", ...guard, C.wheelSpin);
 route.get("/bd/centre", ...guard, C.bdCentre);
 route.post("/bd/apply", ...guard, C.bdApply);
 route.post("/bd/agencyApply", ...guard, singleImage, C.agencyApply);
+route.get("/bd/record", ...guard, C.bdRecord);
+route.post("/bd/createAgency", ...guard, C.bdCreateAgency);
 route.get("/bd/agencyApplications", ...guard, C.agencyApplications);
 route.get("/complaint/categories", ...guard, C.complaintCategories);
 route.post("/complaint", ...guard, singleImage, C.complaintFile);

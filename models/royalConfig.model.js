@@ -52,6 +52,8 @@ const royalConfigSchema = new mongoose.Schema(
 
     //BD centre
     bdCommissionPercent: { type: Number, min: 0, max: 100, default: 0 }, //shown to BDs; payouts are settled by the admin
+    bdAgencyCommission: { type: Number, min: 0, max: 100, default: 10 }, //% commission of agencies a BD opens in the app
+    bdAgencyMinMembers: { type: Number, min: 1, max: 50, default: 3 }, //member IDs needed to open an agency
     bdApplyNote: { type: String, trim: true, default: "" },
 
     //Lucky wheel (free daily spins; no coins are staked)

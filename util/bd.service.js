@@ -129,3 +129,141 @@ module.exports.applyAgency = applyAgency;
 module.exports.myAgencyApplications = myAgencyApplications;
 module.exports.listAgencyApplications = listAgencyApplications;
 module.exports.decideAgencyApplication = decideAgencyApplication;
+
+// ───────── BD Center: a BD opens an agency in the app ─────────
+
+const USER_ID_RE = /^[0-9A-Za-z]{3,20}$/;
+const userByPublicId = (id) => User.findOne({ $or: [{ uniqueId: id }, { specialId: id }] }).select("_id name uniqueId specialId image country isBlock").lean();
+
+/**
+ * Creates the agency at once: owner + at least N member accounts (Dream IDs, one per line),
+ * linked to this BD. Members who are hosts without an agency join it immediately.
+ */
+const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, whatsapp }) => {
+  const bd = await User.findById(bdUserId).select("displayRoles isBlock").lean();
+  if (!bd || bd.isBlock || !isBd(bd)) throw new BdError("Only BDs can open agencies.");
+  const cfg = await getConfig();
+  const minMembers = cfg.bdAgencyMinMembers || 3;
+
+  const oid = cleanText(ownerId, 20);
+  const nickname = cleanText(ownerNickname, 40);
+  const phone = cleanText(whatsapp, 25);
+  if (!USER_ID_RE.test(oid)) throw new BdError("Please enter the Family Owner ID.");
+  if (!nickname) throw new BdError("Please enter the Family Owner nickname.");
+  if (!/^\+?[0-9 \-]{7,20}$/.test(phone)) throw new BdError("Please enter a valid Family Owner WhatsApp.");
+
+  const raw = (Array.isArray(memberIds) ? memberIds : String(memberIds || "").split(/[\s,;]+/)).map((s) => cleanText(s, 20)).filter(Boolean);
+  const ids = [...new Set(raw)].filter((id) => id !== oid);
+  if (ids.length < minMembers) throw new BdError(`Please fill in at least ${minMembers} Family Member IDs.`);
+  if (ids.length > 200) throw new BdError("At most 200 member IDs at once.");
+
+  const owner = await userByPublicId(oid);
+  if (!owner || owner.isBlock) throw new BdError("No user with this Family Owner ID.");
+  if (await Agency.exists({ ownerUserId: owner._id })) throw new BdError("This user already owns an agency.");
+
+  const members = await User.find({ $or: [{ uniqueId: { $in: ids } }, { specialId: { $in: ids } }], isBlock: false }).select("_id uniqueId specialId").lean();
+  const found = new Set(members.flatMap((m) => [m.uniqueId, m.specialId].filter(Boolean)));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) throw new BdError(`These IDs were not found: ${missing.slice(0, 10).join(", ")}`);
+  const memberIdsObj = [...new Map(members.map((m) => [String(m._id), m._id])).values()];
+
+  //a member belongs to one agency
+  const taken = await Agency.find({ memberUserIds: { $in: memberIdsObj } }).select("memberUserIds").lean();
+  if (taken.length) {
+    const takenSet = new Set(taken.flatMap((a) => a.memberUserIds.map(String)));
+    const clash = members.filter((m) => takenSet.has(String(m._id))).map((m) => m.specialId || m.uniqueId);
+    throw new BdError(`Already in another agency: ${clash.slice(0, 10).join(", ")}`);
+  }
+  const hostsElsewhere = await Host.find({ userId: { $in: memberIdsObj }, agencyId: { $ne: null } }).select("userId").lean();
+  if (hostsElsewhere.length) {
+    const clashIds = new Set(hostsElsewhere.map((h) => String(h.userId)));
+    const clash = members.filter((m) => clashIds.has(String(m._id))).map((m) => m.specialId || m.uniqueId);
+    throw new BdError(`These hosts already belong to an agency: ${clash.slice(0, 10).join(", ")}`);
+  }
+
+  const agency = await Agency.create({
+    agencyCode: await require("./generateAgencyCode")(),
+    name: nickname,
+    ownerUserId: owner._id,
+    memberUserIds: memberIdsObj,
+    whatsapp: phone,
+    bdUserId,
+    commissionType: 1,
+    commission: cfg.bdAgencyCommission ?? 10,
+    image: owner.image || "",
+    country: String(owner.country || "").toLowerCase(),
+    description: "Opened by BD in the app",
+  });
+  //hosts among the members join right away
+  await Host.updateMany({ userId: { $in: memberIdsObj }, agencyId: null }, { $set: { agencyId: agency._id } });
+
+  const { notify } = require("./push.service");
+  notify(owner._id, { title: "🏠 Your agency is ready", body: `${nickname} was opened for you with ${memberIdsObj.length} members.`, type: "BD" });
+  return { agency: { _id: agency._id, name: agency.name, agencyCode: agency.agencyCode }, members: memberIdsObj.length };
+};
+
+/** BD Record: agencies of this BD with income, members and salaries between two dates. */
+const record = async ({ bdUserId, from, to }) => {
+  const user = await User.findById(bdUserId).select("displayRoles").lean();
+  if (!isBd(user)) throw new BdError("Only BDs have a BD record.");
+  const tz = "Asia/Kolkata";
+  const start = from && moment.tz(from, "YYYY-MM-DD", true, tz).isValid() ? moment.tz(from, "YYYY-MM-DD", tz).startOf("day") : moment().tz(tz).startOf("month");
+  const endDay = to && moment.tz(to, "YYYY-MM-DD", true, tz).isValid() ? moment.tz(to, "YYYY-MM-DD", tz) : moment().tz(tz);
+  if (endDay.isBefore(start)) throw new BdError("The end date is before the start date.");
+  const end = endDay.clone().endOf("day");
+
+  const cfg = await getConfig();
+  const rate = Number(global.settingJSON?.minCoinsToConvert) || 0; //coins per 1 currency unit
+  const money = (coins) => (rate > 0 ? Math.round((coins / rate) * 100) / 100 : 0);
+
+  const agencies = await Agency.find({ bdUserId }).sort({ createdAt: -1 }).select("_id name agencyCode ownerUserId memberUserIds createdAt isBlock").lean();
+  const ids = agencies.map((a) => a._id);
+  const [sums, hosts, owners] = await Promise.all([
+    History.aggregate([
+      { $match: { agencyId: { $in: ids }, createdAt: { $gte: start.toDate(), $lte: end.toDate() } } },
+      { $group: { _id: "$agencyId", income: { $sum: { $ifNull: ["$hostCoin", 0] } }, agent: { $sum: { $ifNull: ["$agencyCoin", 0] } } } },
+    ]),
+    Host.find({ agencyId: { $in: ids }, status: 2 }).select("agencyId userId").lean(),
+    User.find({ _id: { $in: agencies.map((a) => a.ownerUserId).filter(Boolean) } }).select("_id uniqueId specialId").lean(),
+  ]);
+  const sumBy = new Map(sums.map((s) => [String(s._id), s]));
+  const ownerBy = new Map(owners.map((o) => [String(o._id), o]));
+  const hostsBy = new Map();
+  for (const h of hosts) hostsBy.set(String(h.agencyId), [...(hostsBy.get(String(h.agencyId)) || []), h]);
+
+  const rows = agencies.map((a) => {
+    const s = sumBy.get(String(a._id));
+    const agencyHosts = hostsBy.get(String(a._id)) || [];
+    const memberSet = new Set([...(a.memberUserIds || []).map(String), ...agencyHosts.map((h) => String(h.userId)).filter((v) => v !== "null")]);
+    const owner = a.ownerUserId ? ownerBy.get(String(a.ownerUserId)) : null;
+    return {
+      _id: a._id,
+      name: a.name,
+      displayId: owner ? owner.specialId || owner.uniqueId : a.agencyCode,
+      createdAt: a.createdAt,
+      income: Math.round(s?.income || 0),
+      members: memberSet.size,
+      hosts: agencyHosts.length,
+      agentSalary: money(s?.agent || 0),
+      isBlock: Boolean(a.isBlock),
+    };
+  });
+  const income = rows.reduce((t, r) => t + r.income, 0);
+  return {
+    from: start.format("YYYY-MM-DD"),
+    to: endDay.format("YYYY-MM-DD"),
+    currency: global.settingJSON?.currency?.symbol || "$",
+    totals: {
+      agencies: rows.length,
+      newAgencies: agencies.filter((a) => a.createdAt >= start.toDate() && a.createdAt <= end.toDate()).length,
+      bdSalary: money((income * (cfg.bdCommissionPercent || 0)) / 100),
+      agentSalary: Math.round(rows.reduce((t, r) => t + r.agentSalary, 0) * 100) / 100,
+      hosts: rows.reduce((t, r) => t + r.hosts, 0),
+    },
+    minMembers: cfg.bdAgencyMinMembers || 3,
+    agencies: rows,
+  };
+};
+
+module.exports.createAgencyByBd = createAgencyByBd;
+module.exports.record = record;

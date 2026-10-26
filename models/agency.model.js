@@ -3,6 +3,10 @@ const mongoose = require("mongoose");
 const agencySchema = new mongoose.Schema(
   {
     bdUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, //BD who brought this agency
+    //agencies a BD opens in the app (BD Center): the owner and member accounts
+    ownerUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    memberUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+    whatsapp: { type: String, trim: true, default: "" },
     uid: { type: String, default: "" },
     agencyCode: { type: String, unique: true, default: "" },
     name: { type: String, default: "" },
@@ -33,5 +37,8 @@ const agencySchema = new mongoose.Schema(
 agencySchema.index({ isBlock: 1 });
 agencySchema.index({ netAvailableEarnings: 1 });
 agencySchema.index({ createdAt: -1 });
+agencySchema.index({ bdUserId: 1, createdAt: -1 });
+agencySchema.index({ ownerUserId: 1 }, { partialFilterExpression: { ownerUserId: { $type: "objectId" } } });
+agencySchema.index({ memberUserIds: 1 });
 
 module.exports = mongoose.model("Agency", agencySchema);
