@@ -35,10 +35,14 @@ route.get("/retrieveUserProfile", validateUserToken, checkAccessWithSecretKey(),
 route.delete("/deactivateMyAccount", validateUserToken, checkAccessWithSecretKey(), UserController.deactivateMyAccount);
 
 //get firebase UID using Device UUID
-route.get("/fetchFirebaseUidByDevice", checkAccessWithSecretKey(), UserController.fetchFirebaseUidByDevice);
+//retired: together these let anyone obtain a login token for another account
+route.get("/fetchFirebaseUidByDevice", checkAccessWithSecretKey(), UserController.retiredLogin);
 
 //create firebase Custom Token using Firebase UID
-route.get("/createFirebaseCustomAuthToken", checkAccessWithSecretKey(), UserController.createFirebaseCustomAuthToken);
+route.get("/createFirebaseCustomAuthToken", checkAccessWithSecretKey(), UserController.retiredLogin);
+
+//Account login: Dream ID + password (set in Profile → Account & Password)
+route.post("/accountLogin", checkAccessWithSecretKey(), UserController.accountLogin);
 
 //sync user loginType using firebaseUid
 route.patch("/syncUserAuthTypeByUid", checkAccessWithSecretKey(), UserController.syncUserAuthTypeByUid);

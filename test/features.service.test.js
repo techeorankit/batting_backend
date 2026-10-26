@@ -360,3 +360,28 @@ test("BD Center: a BD opens an agency with owner + members; the record shows inc
   await assert.rejects(bd.record({ bdUserId: notBd._id }), /Only BDs/);
   global.settingJSON = {};
 });
+
+test("account login: password set in the app, verified by Dream ID, locked after repeated mistakes", async () => {
+  const pw = require("../util/password.service");
+  const u = await user("PwUser", { firebaseUid: "fb-uid-pw" });
+  const noPw = await user("NoPw");
+
+  await assert.rejects(pw.verifyLogin({ account: noPw.uniqueId, password: "abc12345" }), /no password yet/);
+  await assert.rejects(pw.setPassword({ userId: u._id, newPassword: "short1" + "" }).then(() => pw.setPassword({ userId: u._id, currentPassword: "x", newPassword: "abcdefgh" })), /current password is wrong/);
+  assert.equal((await pw.status(u._id)).hasPassword, true);
+  //stored only as a hash and never selected by default
+  const raw = await User.findById(u._id).lean();
+  assert.equal(raw.passwordHash, undefined);
+  const withHash = await User.findById(u._id).select("+passwordHash").lean();
+  assert.notEqual(withHash.passwordHash, "short1");
+
+  assert.deepEqual(await pw.verifyLogin({ account: u.uniqueId, password: "short1" }), { firebaseUid: "fb-uid-pw" });
+  await assert.rejects(pw.setPassword({ userId: u._id, currentPassword: "short1", newPassword: "onlyletters" }), /letters and numbers/);
+  await pw.setPassword({ userId: u._id, currentPassword: "short1", newPassword: "newpass99" });
+  await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "short1" }), /Wrong ID or password/);
+
+  for (let i = 0; i < 4; i++) await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "nope" + i }), /Wrong ID or password/);
+  //now locked, even with the right password
+  await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "newpass99" }), /Too many wrong passwords/);
+  await assert.rejects(pw.verifyLogin({ account: "00000000", password: "whatever1" }), /Wrong ID or password/);
+});

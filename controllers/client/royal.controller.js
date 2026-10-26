@@ -212,3 +212,25 @@ exports.bdCreateAgency = handle("bdCreateAgency", async (req) => {
   const r = await bdSvc.createAgencyByBd({ bdUserId: me(req), ownerId: b.ownerId, ownerNickname: b.ownerNickname, memberIds: b.memberIds, whatsapp: b.whatsapp });
   return { __message: `Agency "${r.agency.name}" created with ${r.members} members.`, data: r };
 });
+
+// ───────── Account & Password ─────────
+const passwordSvc = require("../../util/password.service");
+exports.accountSecurity = async (req, res) => {
+  try {
+    return res.status(200).json({ status: true, message: "Success", data: await passwordSvc.status(me(req)) });
+  } catch (error) {
+    if (error instanceof passwordSvc.PasswordError) return res.status(200).json({ status: false, message: error.message });
+    console.error("royal.accountSecurity", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+exports.accountPassword = async (req, res) => {
+  try {
+    const r = await passwordSvc.setPassword({ userId: me(req), currentPassword: req.body?.currentPassword, newPassword: req.body?.newPassword });
+    return res.status(200).json({ status: true, message: "Password saved. You can now log in with your ID and password.", data: r });
+  } catch (error) {
+    if (error instanceof passwordSvc.PasswordError) return res.status(200).json({ status: false, message: error.message });
+    console.error("royal.accountPassword", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};

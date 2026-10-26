@@ -106,6 +106,20 @@ exports.signInOrSignUpUser = async (req, res) => {
 
         userQuery = { firebaseUid: uid, email: email.trim(), loginType: 5 };
         break;
+      case 6:
+        //Facebook: the Firebase UID identifies the account (Facebook may not share an email)
+        userQuery = { firebaseUid: uid, loginType: 6 };
+        break;
+      case 7: {
+        //Account login (Dream ID + password → custom token): only an existing account, never a sign-up
+        const existing = await User.exists({ firebaseUid: uid });
+        if (!existing) {
+          if (req.file) deleteFile(req.file);
+          return res.status(200).json({ status: false, message: "Account not found." });
+        }
+        userQuery = { firebaseUid: uid };
+        break;
+      }
       default:
         if (req.file) deleteFile(req.file);
         return res.status(200).json({ status: false, message: "Invalid loginType." });
@@ -698,3 +712,23 @@ exports.verifyMobileOrEmail = async (req, res) => {
     return res.status(500).json({ status: false, message: "Failed to check mobile or email", error: error.message });
   }
 };
+
+//Account login: Dream ID (or special ID) + password → a Firebase custom token for that account only
+exports.accountLogin = async (req, res) => {
+  const passwordSvc = require("../../util/password.service");
+  try {
+    const { account, password } = req.body || {};
+    const { firebaseUid } = await passwordSvc.verifyLogin({ account, password });
+    const firebaseAdmin = await admin;
+    const customToken = await firebaseAdmin.auth().createCustomToken(firebaseUid);
+    return res.status(200).json({ status: true, message: "Login successful.", customToken });
+  } catch (error) {
+    if (error instanceof passwordSvc.PasswordError) return res.status(200).json({ status: false, message: error.message });
+    console.error("accountLogin", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
+//Quick (device) login handed out custom tokens for any Firebase UID; it is retired for safety
+exports.retiredLogin = async (req, res) =>
+  res.status(200).json({ status: false, message: "This login method is no longer available. Please log in with Google, Facebook or your account ID." });

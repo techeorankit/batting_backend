@@ -107,6 +107,10 @@ route.get("/dm/history", ...guard, C.dmHistory);
 route.post("/dm/send", ...guard, C.dmSend);
 route.post("/dm/read", ...guard, C.dmRead);
 
+//Account & Password (Account login)
+route.get("/account/security", ...guard, C.accountSecurity);
+route.post("/account/password", ...guard, C.accountPassword);
+
 //Weekly Star
 route.get("/star", ...guard, C.weeklyStar);
 

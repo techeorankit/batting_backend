@@ -4,6 +4,7 @@ exports.LOGIN_TYPE = {
   QUICK: 3,
   MOBILENO: 4,
   EMAIL_PASSWORD: 5,
+  FACEBOOK: 6,
 };
 
 exports.HOST_REQUEST_STATUS = {

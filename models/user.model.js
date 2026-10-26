@@ -18,7 +18,7 @@ const userSchema = new mongoose.Schema(
     mobileNumber: { type: String, default: "" },
     countryCode: { type: String, default: "" },
 
-    loginType: { type: Number, enum: LOGIN_TYPE }, //1.apple 2.google 3.quick(identity)
+    loginType: { type: Number, enum: LOGIN_TYPE }, //1.apple 2.google 3.quick(identity) 4.mobile 5.email 6.facebook
 
     identity: { type: String, default: "" },
     fcmToken: { type: String, default: null },
@@ -56,6 +56,9 @@ const userSchema = new mongoose.Schema(
     diamonds: { type: Number, default: 0 }, //gift income of non-host users, exchangeable for coins
     specialId: { type: String, trim: true, default: "" }, //pretty ID bought in the Mall (shown instead of uniqueId)
     tradeCoins: { type: Number, default: 0, min: 0 }, //coin seller "Trade Account" (separate from the personal wallet)
+    //Account login (Dream ID + password, set in the app); never returned by default
+    passwordHash: { type: String, default: "", select: false },
+    passwordSetAt: { type: Date, default: null },
     sellerCoins: { type: Number, default: 0, min: 0 }, //coin seller "Balance" (admin top-ups and Recharge Online; not the wallet)
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 
