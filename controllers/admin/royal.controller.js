@@ -374,6 +374,7 @@ exports.registerSeller = sellerAction("registerSeller", async (req) => {
     discountRate: b.discountRate,
     commissionRate: b.commissionRate,
     initialStock: b.initialStock,
+    initialBalance: b.initialBalance,
   });
   await roleSvc.audit(roleSvc.actorOf(req), "seller.register", "User", row.user?._id, { type: row.type, initialStock: Number(b.initialStock || 0) }, req.ip);
   return { __message: "Seller licence issued.", row };
@@ -388,9 +389,10 @@ exports.updateSeller = sellerAction("updateSeller", async (req) => {
 //add (positive) or take back (negative) coins of a super seller's trade account
 exports.adjustSellerTrade = wrap("adjustSellerTrade", async (req, res) => {
   try {
-    const r = await sellerSvc.adjustTrade({ userId: req.body?.userId, amount: req.body?.amount, note: req.body?.note });
-    await roleSvc.audit(roleSvc.actorOf(req), "seller.trade", "User", req.body?.userId, { amount: Number(req.body?.amount), note: String(req.body?.note || "") }, req.ip);
-    return res.status(200).json({ status: true, message: "Trade account updated.", data: r });
+    const account = req.body?.account === "balance" ? "balance" : "trade";
+    const r = await sellerSvc.adjustAccount({ userId: req.body?.userId, amount: req.body?.amount, account, note: req.body?.note });
+    await roleSvc.audit(roleSvc.actorOf(req), "seller.trade", "User", req.body?.userId, { account, amount: Number(req.body?.amount), note: String(req.body?.note || "") }, req.ip);
+    return res.status(200).json({ status: true, message: account === "balance" ? "Balance updated." : "Trade account updated.", data: r });
   } catch (error) {
     if (error instanceof sellerSvc.SellerError) return fail(res, error.message);
     throw error;

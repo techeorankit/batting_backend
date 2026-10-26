@@ -62,6 +62,18 @@ exports.recordCoinPlanPurchase = async (req, res) => {
 
     const totalCoins = user.isVip ? coinPlan.coins + coinPlan.bonusCoins : coinPlan.coins;
 
+    //coin seller "Recharge Online": the plan goes to the seller Balance, not the personal wallet
+    if (req.query.target === "seller") {
+      const sellerSvc = require("../../util/seller.service");
+      try {
+        const r = await sellerSvc.rechargeBalance({ userId: userObjectId, coins: coinPlan.coins, price: coinPlan.price, paymentGateway: trimmedPaymentGateway });
+        return res.status(200).json({ status: true, message: "Seller wallet recharged successfully.", totalCoins: r.coins, sellerCoins: r.sellerCoins });
+      } catch (error) {
+        if (error instanceof sellerSvc.SellerError) return res.status(200).json({ status: false, message: error.message });
+        throw error;
+      }
+    }
+
     res.status(200).json({
       status: true,
       message: "Coin plan purchased successfully.",

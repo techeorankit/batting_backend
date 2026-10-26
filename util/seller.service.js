@@ -1,6 +1,7 @@
 //Coin sellers ("Replace Exchange"): a coin seller sends coins to a customer's account by ID.
-//Sellers pay from their own balance or from their reseller stock (User.tradeCoins, loaded by the admin
-//when the licence is issued or topped up). Every transfer is idempotent on (seller, requestId) and never overdraws.
+//A seller has two accounts, both separate from their personal wallet: "Balance" (User.sellerCoins: admin top-ups
+//and Recharge Online) and "Trade Account" (User.tradeCoins: admin stock). The admin switches each on or off per
+//seller; the app shows an account only when it is on and holds coins. Transfers are idempotent and never overdraw.
 const mongoose = require("mongoose");
 
 const User = require("../models/user.model");
@@ -17,12 +18,17 @@ class SellerError extends Error {}
 const MAX_TRANSFER = 10000000;
 const FIELDS = "_id name image uniqueId specialId";
 
+const ACCOUNTS = { balance: { field: "sellerCoins", label: "Balance" }, trade: { field: "tradeCoins", label: "Trade Account" } };
+
+//licence switches; sellers without a licence row (role granted directly) have both accounts
+const enabledOf = (licence) => ({ balance: licence ? licence.balanceEnabled !== false : true, trade: licence ? licence.tradeEnabled !== false : true });
+
 const roleOf = (user) => (user?.displayRoles || []).includes("super_coin_seller") ? "super" : (user?.displayRoles || []).includes("coin_seller") ? "normal" : null;
 
 const info = async (userId) => {
   const [me, licence] = await Promise.all([
-    User.findById(userId).select("_id coin tradeCoins displayRoles").lean(),
-    CoinSeller.findOne({ userId }).select("name parentAgency discountRate commissionRate isActive").lean(),
+    User.findById(userId).select("_id tradeCoins sellerCoins displayRoles").lean(),
+    CoinSeller.findOne({ userId }).select("name parentAgency discountRate commissionRate isActive balanceEnabled tradeEnabled").lean(),
   ]);
   if (!me) throw new SellerError("User not found.");
   const role = licence && !licence.isActive ? null : roleOf(me);
@@ -37,18 +43,20 @@ const info = async (userId) => {
     role,
     isSeller: Boolean(role),
     isSuper: role === "super",
-    //the stock account is shown to super sellers and to anyone the admin gave stock
-    hasStock: role === "super" || (me.tradeCoins || 0) > 0,
     licence: licence ? { name: licence.name, parentAgency: licence.parentAgency, discountRate: licence.discountRate, commissionRate: licence.commissionRate } : null,
-    coin: me.coin || 0,
+    sellerCoins: me.sellerCoins || 0,
     tradeCoins: me.tradeCoins || 0,
+    //accounts the app shows: switched on by the admin and holding coins
+    sources: Object.entries(ACCOUNTS)
+      .filter(([key, a]) => enabledOf(licence)[key] && (me[a.field] || 0) > 0)
+      .map(([key, a]) => ({ key, label: a.label, coins: me[a.field] || 0 })),
+    canRecharge: enabledOf(licence).balance,
     last24h: { coins: today[0]?.coins || 0, transfers: today[0]?.count || 0 } };
 };
 
-/** Seller sends `amount` coins from their Trade Account to the account with `targetId` (normal or special ID). */
-const transfer = async ({ userId, targetId, amount, requestId, note = "" }) => {
-  //sellers sell only from the Trade Account the admin loads, never from their own wallet
-  const source = "trade";
+/** Seller sends `amount` coins from their Balance or Trade Account (never the wallet) to the account with `targetId`. */
+const transfer = async ({ userId, targetId, amount, source = "trade", requestId, note = "" }) => {
+  if (!ACCOUNTS[source]) throw new SellerError("Choose Balance or Trade Account.");
   const coins = Math.floor(Number(amount));
   if (!Number.isFinite(coins) || coins < 1 || coins > MAX_TRANSFER) throw new SellerError("Enter a valid quantity.");
   if (!coin.validRequestId(requestId)) throw new SellerError("requestId is required.");
@@ -58,8 +66,10 @@ const transfer = async ({ userId, targetId, amount, requestId, note = "" }) => {
   const seller = await User.findById(userId).select("_id name displayRoles isBlock").lean();
   const role = roleOf(seller);
   if (!seller || seller.isBlock || !role) throw new SellerError("Only coin sellers can do this.");
-  if (await CoinSeller.exists({ userId, isActive: false })) throw new SellerError("Your seller licence is paused. Contact the admin.");
-  const field = "tradeCoins";
+  const licence = await CoinSeller.findOne({ userId }).select("isActive balanceEnabled tradeEnabled").lean();
+  if (licence && !licence.isActive) throw new SellerError("Your seller licence is paused. Contact the admin.");
+  if (!enabledOf(licence)[source]) throw new SellerError(`Your ${ACCOUNTS[source].label} is turned off. Contact the admin.`);
+  const field = ACCOUNTS[source].field;
 
   const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name").lean();
   if (!target) throw new SellerError("No account with this ID.");
@@ -84,10 +94,10 @@ const transfer = async ({ userId, targetId, amount, requestId, note = "" }) => {
     throw error;
   }
   //2. conditional debit: never below zero
-  const debit = await User.findOneAndUpdate({ _id: userId, [field]: { $gte: coins } }, { $inc: { [field]: -coins } }, { new: true, projection: { coin: 1, tradeCoins: 1 } }).lean();
+  const debit = await User.findOneAndUpdate({ _id: userId, [field]: { $gte: coins } }, { $inc: { [field]: -coins } }, { new: true, projection: { sellerCoins: 1, tradeCoins: 1 } }).lean();
   if (!debit) {
     await History.deleteOne({ _id: out._id });
-    throw new SellerError("Not enough coins in your Trade Account.");
+    throw new SellerError(`Not enough coins in your ${ACCOUNTS[source].label}.`);
   }
   //3. credit the customer
   await User.updateOne({ _id: target._id }, { $inc: { coin: coins, rechargedCoins: coins } });
@@ -100,48 +110,96 @@ const transfer = async ({ userId, targetId, amount, requestId, note = "" }) => {
     date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
   });
   notify(target._id, { title: "💰 Coins received", body: `${seller.name || "A coin seller"} sent you ${coins} coins.`, type: "COINS" });
-  return { duplicate: false, coins, target: { _id: target._id, name: target.name }, coin: debit.coin || 0, tradeCoins: debit.tradeCoins || 0 };
+  return { duplicate: false, coins, source, target: { _id: target._id, name: target.name }, sellerCoins: debit.sellerCoins || 0, tradeCoins: debit.tradeCoins || 0 };
 };
 
-//sent (out) or received-from-sellers (in) records of the signed-in user
+//sent (out), received-from-sellers (in) or Balance top-ups (recharge: Recharge Online and admin) of the signed-in user
 const records = async ({ userId, type = "out", start = 1, limit = 30 }) => {
-  const t = type === "in" ? HISTORY_TYPE.SELLER_TRANSFER_IN : HISTORY_TYPE.SELLER_TRANSFER_OUT;
+  const t =
+    type === "in"
+      ? HISTORY_TYPE.SELLER_TRANSFER_IN
+      : type === "recharge"
+        ? { $in: [HISTORY_TYPE.SELLER_RECHARGE, HISTORY_TYPE.SELLER_BALANCE_ADMIN, HISTORY_TYPE.SELLER_TRADE_ADMIN] }
+        : HISTORY_TYPE.SELLER_TRANSFER_OUT;
   const rows = await History.find({ type: t, userId })
     .sort({ createdAt: -1 })
     .skip((start - 1) * limit)
     .limit(limit)
-    .select("userCoin receiverUserId paymentGateway reason createdAt")
+    .select("type userCoin receiverUserId paymentGateway reason price createdAt")
     .populate("receiverUserId", FIELDS)
     .lean();
-  return rows.map((r) => ({ _id: r._id, coins: r.userCoin, user: r.receiverUserId || null, source: r.paymentGateway || "", note: r.reason || "", createdAt: r.createdAt }));
+  const kind = { [HISTORY_TYPE.SELLER_RECHARGE]: "Recharge Online", [HISTORY_TYPE.SELLER_BALANCE_ADMIN]: "Balance (admin)", [HISTORY_TYPE.SELLER_TRADE_ADMIN]: "Trade Account (admin)" };
+  return rows.map((r) => ({
+    _id: r._id,
+    coins: r.userCoin,
+    user: r.receiverUserId || null,
+    source: r.paymentGateway || "",
+    kind: kind[r.type] || "",
+    note: r.reason || "",
+    price: r.price || 0,
+    createdAt: r.createdAt,
+  }));
 };
 
-/** Admin: add (positive) or remove (negative) trade coins of a super seller. */
-const adjustTrade = async ({ userId, amount, note = "" }) => {
+/** Admin: add (positive) or remove (negative) coins of a seller's Balance or Trade Account. */
+const adjustAccount = async ({ userId, amount, account = "trade", note = "" }) => {
+  if (!ACCOUNTS[account]) throw new SellerError("Choose Balance or Trade Account.");
+  const field = ACCOUNTS[account].field;
   if (!mongoose.Types.ObjectId.isValid(userId)) throw new SellerError("Invalid user.");
   const coins = Math.round(Number(amount));
   if (!Number.isFinite(coins) || coins === 0) throw new SellerError("Enter an amount.");
   const user = await User.findById(userId).select("_id displayRoles").lean();
   if (!user) throw new SellerError("User not found.");
   if (!roleOf(user)) throw new SellerError("This user is not a coin seller.");
-  const updated = await User.findOneAndUpdate({ _id: userId, ...(coins < 0 ? { tradeCoins: { $gte: -coins } } : {}) }, { $inc: { tradeCoins: coins } }, { new: true, projection: { tradeCoins: 1 } }).lean();
-  if (!updated) throw new SellerError("The stock account does not have that many coins.");
+  const updated = await User.findOneAndUpdate({ _id: userId, ...(coins < 0 ? { [field]: { $gte: -coins } } : {}) }, { $inc: { [field]: coins } }, { new: true, projection: { tradeCoins: 1, sellerCoins: 1 } }).lean();
+  if (!updated) throw new SellerError(`The ${ACCOUNTS[account].label} does not have that many coins.`);
   await History.create({
     uniqueId: await generateHistoryUniqueId(),
-    type: HISTORY_TYPE.SELLER_TRADE_ADMIN,
+    type: account === "balance" ? HISTORY_TYPE.SELLER_BALANCE_ADMIN : HISTORY_TYPE.SELLER_TRADE_ADMIN,
     userId,
     userCoin: coins,
     reason: String(note || "").slice(0, 200),
     date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
   });
-  return { tradeCoins: updated.tradeCoins };
+  if (coins > 0) notify(userId, { title: "🪙 Seller coins added", body: `${coins} coins were added to your ${ACCOUNTS[account].label}.`, type: "COINS" });
+  return { tradeCoins: updated.tradeCoins || 0, sellerCoins: updated.sellerCoins || 0 };
+};
+
+const adjustTrade = (args) => adjustAccount({ ...args, account: "trade" });
+
+/** Recharge Online: a paid coin plan goes to the seller's Balance (called after the payment, idempotent per requestId). */
+const rechargeBalance = async ({ userId, coins, price = 0, paymentGateway = "", requestId = "" }) => {
+  const amount = Math.round(Number(coins));
+  if (!Number.isFinite(amount) || amount <= 0) throw new SellerError("Invalid coin plan.");
+  const user = await User.findById(userId).select("_id displayRoles").lean();
+  const licence = await CoinSeller.findOne({ userId }).select("isActive balanceEnabled").lean();
+  if (!roleOf(user) || (licence && !licence.isActive)) throw new SellerError("Only active coin sellers can recharge the seller wallet.");
+  if (!enabledOf(licence).balance) throw new SellerError("Your seller Balance is turned off. Contact the admin.");
+  try {
+    await History.create({
+      uniqueId: await generateHistoryUniqueId(),
+      type: HISTORY_TYPE.SELLER_RECHARGE,
+      userId,
+      userCoin: amount,
+      price,
+      paymentGateway: String(paymentGateway || "").slice(0, 40),
+      ...(requestId ? { requestId: String(requestId).slice(0, 64) } : {}),
+      date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+    });
+  } catch (error) {
+    if (error?.code === 11000 && error?.keyPattern?.requestId) return { duplicate: true };
+    throw error;
+  }
+  const updated = await User.findByIdAndUpdate(userId, { $inc: { sellerCoins: amount } }, { new: true, projection: { sellerCoins: 1 } }).lean();
+  notify(userId, { title: "🪙 Seller wallet recharged", body: `${amount} coins were added to your seller Balance.`, type: "COINS" });
+  return { duplicate: false, coins: amount, sellerCoins: updated?.sellerCoins || 0 };
 };
 
 const sellers = async () =>
   User.find({ displayRoles: { $in: ["coin_seller", "super_coin_seller"] } })
     .sort({ tradeCoins: -1 })
     .limit(200)
-    .select("_id name image uniqueId specialId coin tradeCoins displayRoles")
+    .select("_id name image uniqueId specialId coin tradeCoins sellerCoins displayRoles")
     .lean();
 
 // ───────── admin: reseller licences ("Agent") ─────────
@@ -174,12 +232,14 @@ const rowOf = (doc, user) => ({
   commissionRate: doc?.commissionRate || 0,
   isActive: doc ? doc.isActive : true,
   hasLicence: Boolean(doc),
-  coin: user?.coin || 0,
+  balanceEnabled: doc ? doc.balanceEnabled !== false : true,
+  tradeEnabled: doc ? doc.tradeEnabled !== false : true,
+  sellerCoins: user?.sellerCoins || 0,
   tradeCoins: user?.tradeCoins || 0,
   createdAt: doc?.createdAt || null,
 });
 
-const USER_COLS = "_id name image uniqueId specialId coin tradeCoins displayRoles";
+const USER_COLS = "_id name image uniqueId specialId tradeCoins sellerCoins displayRoles";
 
 /** Admin list: licensed resellers plus users who only hold a seller role (older grants). */
 const adminList = async ({ search = "" } = {}) => {
@@ -197,7 +257,7 @@ const adminList = async ({ search = "" } = {}) => {
 };
 
 /** Issues a reseller licence to the account with this Dream ID (or special ID) and loads its stock. */
-const register = async ({ actor, ip, uniqueId, type = "normal", name, parentAgency, whatsapp, discountRate, commissionRate, initialStock }) => {
+const register = async ({ actor, ip, uniqueId, type = "normal", name, parentAgency, whatsapp, discountRate, commissionRate, initialStock, initialBalance }) => {
   const id = clean(uniqueId, 20);
   if (!id) throw new SellerError("Enter the user's Dream ID.");
   if (!ROLE_OF_TYPE[type]) throw new SellerError("Choose the account type.");
@@ -225,6 +285,8 @@ const register = async ({ actor, ip, uniqueId, type = "normal", name, parentAgen
   try {
     await grantSellerRole(user, type, actor, ip);
     if (stock > 0) await adjustTrade({ userId: user._id, amount: stock, note: "Initial stock (licence issued)" });
+    const balance = Math.round(Number(initialBalance || 0));
+    if (Number.isFinite(balance) && balance > 0) await adjustAccount({ userId: user._id, amount: balance, account: "balance", note: "Initial balance (licence issued)" });
   } catch (error) {
     //no half-made licences
     await CoinSeller.deleteOne({ _id: doc._id });
@@ -252,10 +314,12 @@ const updateLicence = async ({ actor, ip, id, fields = {} }) => {
     doc.type = fields.type;
   }
   if (fields.isActive !== undefined) doc.isActive = fields.isActive === true || fields.isActive === "true";
+  if (fields.balanceEnabled !== undefined) doc.balanceEnabled = fields.balanceEnabled === true || fields.balanceEnabled === "true";
+  if (fields.tradeEnabled !== undefined) doc.tradeEnabled = fields.tradeEnabled === true || fields.tradeEnabled === "true";
   await doc.save();
   if (doc.isActive) await grantSellerRole(user, doc.type, actor, ip);
   else await revokeSellerRoles(user._id, Object.values(ROLE_OF_TYPE), actor, ip);
   return rowOf(doc.toObject(), await User.findById(user._id).select(USER_COLS).lean());
 };
 
-module.exports = { SellerError, roleOf, info, transfer, records, adjustTrade, sellers, adminList, register, updateLicence };
+module.exports = { SellerError, roleOf, info, transfer, records, adjustTrade, adjustAccount, rechargeBalance, sellers, adminList, register, updateLicence };

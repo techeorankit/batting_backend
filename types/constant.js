@@ -50,6 +50,8 @@ exports.HISTORY_TYPE = {
   LUCKY_BAG_SEND: 30,
   LUCKY_BAG_GRAB: 31,
   LUCKY_BAG_REFUND: 32,
+  SELLER_BALANCE_ADMIN: 33, //admin added / removed coin seller Balance
+  SELLER_RECHARGE: 34, //coin seller bought Balance with Recharge Online
 };
 
 exports.MESSAGE_TYPE = {

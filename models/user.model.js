@@ -55,7 +55,8 @@ const userSchema = new mongoose.Schema(
     perks: { type: [String], default: [] }, //privilege keys from active SVIP / nobility plans (util/perks.js)
     diamonds: { type: Number, default: 0 }, //gift income of non-host users, exchangeable for coins
     specialId: { type: String, trim: true, default: "" }, //pretty ID bought in the Mall (shown instead of uniqueId)
-    tradeCoins: { type: Number, default: 0, min: 0 }, //super coin seller stock (separate from the personal balance)
+    tradeCoins: { type: Number, default: 0, min: 0 }, //coin seller "Trade Account" (separate from the personal wallet)
+    sellerCoins: { type: Number, default: 0, min: 0 }, //coin seller "Balance" (admin top-ups and Recharge Online; not the wallet)
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 
     isVip: { type: Boolean, default: false },

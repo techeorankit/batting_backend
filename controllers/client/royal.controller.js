@@ -182,10 +182,10 @@ exports.referralApply = handle("referralApply", async (req) => {
 exports.sellerInfo = handle("sellerInfo", (req) => sellerSvc.info(me(req)));
 exports.sellerTransfer = handle("sellerTransfer", async (req) => {
   const b = req.body || {};
-  const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, requestId: b.requestId, note: b.note });
+  const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, source: b.source === "balance" ? "balance" : "trade", requestId: b.requestId, note: b.note });
   return { __message: r.duplicate ? "Already processed." : `Sent ${r.coins} coins to ${r.target.name || "the user"}.`, data: r };
 });
-exports.sellerRecords = handle("sellerRecords", (req) => sellerSvc.records({ userId: me(req), type: req.query.type === "in" ? "in" : "out", ...page(req.query) }));
+exports.sellerRecords = handle("sellerRecords", (req) => sellerSvc.records({ userId: me(req), type: ["in", "recharge"].includes(req.query.type) ? req.query.type : "out", ...page(req.query) }));
 
 // ───────── Weekly Star ─────────
 exports.weeklyStar = handle("weeklyStar", (req) => starSvc.board({ tab: String(req.query.tab || "this") }));

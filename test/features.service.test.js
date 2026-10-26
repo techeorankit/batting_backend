@@ -85,11 +85,19 @@ test("coin seller: transfers come only from the trade account, exact and idempot
   const again = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
   assert.equal(first.tradeCoins, 300);
   assert.equal(again.duplicate, true);
-  //the seller's own wallet is never used, even when an old app asks for "balance"
-  await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t2" });
-  const after = await coinsOf(normal);
-  assert.deepEqual([after.coin, after.tradeCoins], [500, 250]);
+  //"Balance" is the seller's own selling account (admin / Recharge Online), never the personal wallet
+  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t2" }), /Not enough coins in your Balance/);
+  await seller.adjustAccount({ userId: normal._id, amount: 100, account: "balance", note: "top up" });
+  await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t3" });
+  const after = await User.findById(normal._id).select("coin tradeCoins sellerCoins").lean();
+  assert.deepEqual([after.coin, after.tradeCoins, after.sellerCoins], [500, 300, 50]);
   assert.equal((await coinsOf(buyer)).coin, 250);
+  //only accounts that hold coins are offered
+  assert.deepEqual((await seller.info(normal._id)).sources.map((s) => s.key), ["balance", "trade"]);
+  const r = await seller.rechargeBalance({ userId: normal._id, coins: 470000, price: 100, paymentGateway: "Razorpay" });
+  assert.equal(r.sellerCoins, 470050);
+  assert.equal((await seller.records({ userId: normal._id, type: "recharge" }))[0].kind, "Recharge Online");
+  await assert.rejects(seller.rechargeBalance({ userId: nobody._id, coins: 10 }), /Only active coin sellers/);
 
   await assert.rejects(seller.adjustTrade({ userId: nobody._id, amount: 100 }), /not a coin seller/);
   await seller.adjustTrade({ userId: superSeller._id, amount: 1000, note: "top up" });
@@ -121,7 +129,12 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
   assert.equal(row.name, "Dubai Fast Pay");
   assert.ok((await User.findById(agent._id).lean()).displayRoles.includes("coin_seller"));
   await assert.rejects(seller.register({ actor, uniqueId: agent.uniqueId }), /already has a seller licence/);
-  assert.equal((await seller.info(agent._id)).hasStock, true);
+  assert.deepEqual((await seller.info(agent._id)).sources.map((s) => s.key), ["trade"]); //no Balance coins yet
+  //an account the admin switches off disappears and cannot be used
+  await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: false } });
+  assert.deepEqual((await seller.info(agent._id)).sources, []);
+  await assert.rejects(seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "off1" }), /turned off/);
+  await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: true } });
 
   //sells from the stock it was given
   await seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 1000, source: "trade", requestId: "lic1" });

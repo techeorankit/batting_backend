@@ -12,6 +12,9 @@ const coinSellerSchema = new mongoose.Schema(
     discountRate: { type: Number, min: 0, max: 100, default: 0 }, //% discount the seller gives buyers
     commissionRate: { type: Number, min: 0, max: 100, default: 0 }, //% the seller earns
     isActive: { type: Boolean, default: true },
+    //which seller accounts show in the app (a source also needs coins to show)
+    balanceEnabled: { type: Boolean, default: true },
+    tradeEnabled: { type: Boolean, default: true },
     createdByType: { type: String, default: "admin" },
   },
   { timestamps: true, versionKey: false },
