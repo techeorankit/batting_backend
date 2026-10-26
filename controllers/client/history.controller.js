@@ -305,7 +305,8 @@ exports.handleCoinTransaction = async (req, res) => {
       }
 
       await Promise.all([
-        User.updateOne({ _id: sender._id }, { $inc: { coin: -totalCoin, spentCoins: totalCoin } }),
+        User.updateOne({ _id: sender._id }, { $inc: { coin: -totalCoin, spentCoins: totalCoin, wealth: totalCoin } }), //wealth = Send level
+        require("../../util/giftLevels").addHostCharm(receiver?._id, totalCoin), //Receive level of the host's account
         History.create({
           uniqueId,
           type: 10,
@@ -359,7 +360,8 @@ exports.handleCoinTransaction = async (req, res) => {
       }
 
       await Promise.all([
-        User.updateOne({ _id: sender._id }, { $inc: { coin: -totalCoin, spentCoins: totalCoin } }),
+        User.updateOne({ _id: sender._id }, { $inc: { coin: -totalCoin, spentCoins: totalCoin, wealth: totalCoin } }), //wealth = Send level
+        require("../../util/giftLevels").addHostCharm(receiver?._id, totalCoin), //Receive level of the host's account
         History.create({
           uniqueId,
           type: 2,

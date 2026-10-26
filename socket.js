@@ -17,6 +17,9 @@ const Block = require("./models/block.model");
 //generateHistoryUniqueId
 const generateHistoryUniqueId = require("./util/generateHistoryUniqueId");
 
+//Send / Receive levels for gifts to hosts
+const { addHostCharm } = require("./util/giftLevels");
+
 //private key
 const admin = require("./util/privateKey");
 
@@ -439,10 +442,12 @@ io.on("connection", async (socket) => {
           $inc: {
             coin: -totalGiftCost,
             spentCoins: totalGiftCost,
+            wealth: totalGiftCost, //Send level
           },
         },
       ),
       Host.updateOne({ _id: receiver._id }, { $inc: { coin: hostEarnings, totalGifts: 1 } }),
+      addHostCharm(receiver._id, totalGiftCost), //Receive level of the host's account
       History.create({
         uniqueId: uniqueId,
         type: 10,
@@ -2253,11 +2258,12 @@ io.on("connection", async (socket) => {
       }
 
       //deduct first; a concurrent request that drained the balance must not produce a free gift
-      const debit = await User.updateOne({ _id: senderUser._id, coin: { $gte: totalCoin } }, { $inc: { coin: -totalCoin, spentCoins: totalCoin } });
+      const debit = await User.updateOne({ _id: senderUser._id, coin: { $gte: totalCoin } }, { $inc: { coin: -totalCoin, spentCoins: totalCoin, wealth: totalCoin } });
       if (debit.modifiedCount !== 1) {
         io.in(`globalRoom:${giftData.senderId}`).emit("liveGiftReceived", { error: "You don't have enough coins" });
         return;
       }
+      addHostCharm(receiver._id, totalCoin); //Receive level of the host's account
 
       io.in(giftData.liveHistoryId).emit("liveGiftReceived", giftData);
 
