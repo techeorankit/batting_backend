@@ -8,6 +8,7 @@ const Family = require("../../models/family.model");
 const FamilyMember = require("../../models/familyMember.model");
 const User = require("../../models/user.model");
 const Announcement = require("../../models/announcement.model");
+const Banner = require("../../models/banner.model");
 const { deleteFile } = require("../../util/deletefile");
 const roleSvc = require("../../util/role.service");
 const medalSvc = require("../../util/medal.service");
@@ -126,6 +127,38 @@ exports.announcement = crud({
   files: ["image"],
   listFilter: (q) => (["notice", "service", "agency"].includes(q.category) ? { category: q.category } : {}),
   sort: { category: 1, sort: 1, createdAt: -1 },
+});
+
+//app banners (Party tab carousel); delete removes the banner and its picture
+exports.banner = crud({
+  Model: Banner,
+  name: "Banner",
+  auditTarget: "Banner",
+  fields: { placement: str, title: str, link: str, isActive: (v) => bool(v, true), sort: (v) => num(v, 0) },
+  files: ["image"],
+  listFilter: (q) => (Banner.BANNER_PLACEMENTS.includes(q.placement) ? { placement: q.placement } : {}),
+  sort: { placement: 1, sort: 1, createdAt: -1 },
+});
+//a banner needs a picture, and a link (optional) must be a web address
+const checkBanner = (handler, { needImage }) => (req, res, next) => {
+  const link = String(req.body?.link || "").trim();
+  const problem = needImage && !fileOf(req, "image") ? "Choose the banner picture." : link && !/^https:\/\//i.test(link) ? "The link must start with https://" : null;
+  if (problem) {
+    removeUploads(req);
+    return fail(res, problem);
+  }
+  return handler(req, res, next);
+};
+exports.banner.create = checkBanner(exports.banner.create, { needImage: true });
+exports.banner.update = checkBanner(exports.banner.update, { needImage: false });
+exports.banner.remove = wrap("Banner.remove", async (req, res) => {
+  const id = req.query.id;
+  if (!mongoose.Types.ObjectId.isValid(id)) return fail(res, "Invalid id.");
+  const removed = await Banner.findByIdAndDelete(id).lean();
+  if (!removed) return fail(res, "Banner not found.");
+  if (removed.image && !/^https?:/.test(removed.image)) deleteFile(removed.image);
+  await roleSvc.audit(roleSvc.actorOf(req), "Banner.delete", "Banner", removed._id, { title: removed.title }, req.ip);
+  return res.status(200).json({ status: true, message: "Banner deleted.", data: { _id: removed._id } });
 });
 
 exports.catalogueOptions = (req, res) =>

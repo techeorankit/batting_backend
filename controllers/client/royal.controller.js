@@ -11,6 +11,7 @@ const sellerSvc = require("../../util/seller.service");
 const starSvc = require("../../util/weeklyStar.service");
 const dmSvc = require("../../util/dm.service");
 const Announcement = require("../../models/announcement.model");
+const Banner = require("../../models/banner.model");
 const economySvc = require("../../util/economy.service");
 const bdSvc = require("../../util/bd.service");
 const complaintSvc = require("../../util/complaint.service");
@@ -121,6 +122,12 @@ exports.announcements = handle("announcements", (req) => {
   const filter = { isActive: true };
   if (["notice", "service", "agency"].includes(category)) filter.category = category;
   return Announcement.find(filter).sort({ sort: 1, createdAt: -1 }).limit(50).lean();
+});
+
+// ───────── App banners ─────────
+exports.banners = handle("banners", (req) => {
+  const placement = Banner.BANNER_PLACEMENTS.includes(req.query.placement) ? req.query.placement : "party";
+  return Banner.find({ placement, isActive: true }).sort({ sort: 1, createdAt: -1 }).limit(10).select("title image link").lean();
 });
 
 // ───────── Exchange (diamonds → coins) ─────────

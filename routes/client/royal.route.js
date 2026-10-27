@@ -66,6 +66,7 @@ route.patch("/family/update", ...guard, singleImage, C.familyUpdate);
 
 //Official notices
 route.get("/announcements", ...guard, C.announcements);
+route.get("/banners", ...guard, C.banners);
 
 //Exchange, lucky wheel, BD centre, host complaint, owner contact
 route.get("/exchange/info", ...guard, C.exchangeInfo);

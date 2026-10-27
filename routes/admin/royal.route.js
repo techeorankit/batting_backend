@@ -44,6 +44,12 @@ route.post("/medal/award", checkPermission(MODULES.MEDAL), access, C.awardMedal)
 route.post("/medal/revoke", checkPermission(MODULES.MEDAL), access, C.revokeMedal);
 
 //Official notices (Messages tab)
+//App banners (Party tab carousel)
+route.get("/banner/list", checkPermission(MODULES.BANNER), access, C.banner.list);
+route.post("/banner/create", checkPermission(MODULES.BANNER), access, art, C.banner.create);
+route.patch("/banner/update", checkPermission(MODULES.BANNER), access, art, C.banner.update);
+route.delete("/banner/delete", checkPermission(MODULES.BANNER), access, C.banner.remove);
+
 route.get("/announcement/list", checkPermission(MODULES.ANNOUNCEMENT), access, C.announcement.list);
 route.post("/announcement/create", checkPermission(MODULES.ANNOUNCEMENT), access, art, C.announcement.create);
 route.patch("/announcement/update", checkPermission(MODULES.ANNOUNCEMENT), access, art, C.announcement.update);

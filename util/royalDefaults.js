@@ -2,6 +2,9 @@ const MembershipTier = require("../models/membershipTier.model");
 const Medal = require("../models/medal.model");
 const StoreItem = require("../models/storeItem.model");
 const User = require("../models/user.model");
+const Banner = require("../models/banner.model");
+const fs = require("fs");
+const path = require("path");
 
 const NOBLE_PRIVILEGES = ["Nameplate", "Noble medal", "Exclusive list", "Special mini card", "Top on the active user list", "Exclusive mic sound wave"];
 
@@ -55,5 +58,14 @@ module.exports = async () => {
   if ((await Medal.countDocuments()) === 0) {
     await Medal.insertMany(MEDALS);
     console.log("Default medals created.");
+  }
+  //the Party banner the app shipped with becomes the first banner, so the admin sees and can replace it
+  if ((await Banner.countDocuments()) === 0) {
+    const rel = "storage/banners/party-default.jpg";
+    const dest = path.join(__dirname, "..", rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (!fs.existsSync(dest)) fs.copyFileSync(path.join(__dirname, "../assets/banners/party-default.jpg"), dest);
+    await Banner.create({ placement: "party", title: "Live chat room", image: rel, sort: 0 });
+    console.log("Default Party banner created.");
   }
 };
