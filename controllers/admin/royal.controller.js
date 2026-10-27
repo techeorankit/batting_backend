@@ -363,6 +363,8 @@ const sellerAction = (name, fn) =>
 //"Confirm & Issue Seller License": role + licence + initial stock for the account with this Dream ID
 exports.registerSeller = sellerAction("registerSeller", async (req) => {
   const b = req.body || {};
+  //discount, commission and opening coins are set by the main admin only; from staff they are ignored
+  const mainAdmin = Boolean(req.admin);
   const row = await sellerSvc.register({
     actor: roleSvc.actorOf(req),
     ip: req.ip,
@@ -371,12 +373,12 @@ exports.registerSeller = sellerAction("registerSeller", async (req) => {
     name: b.name,
     parentAgency: b.parentAgency,
     whatsapp: b.whatsapp,
-    discountRate: b.discountRate,
-    commissionRate: b.commissionRate,
-    initialStock: b.initialStock,
-    initialBalance: b.initialBalance,
+    discountRate: mainAdmin ? b.discountRate : 0,
+    commissionRate: mainAdmin ? b.commissionRate : 0,
+    initialStock: mainAdmin ? b.initialStock : 0,
+    initialBalance: mainAdmin ? b.initialBalance : 0,
   });
-  await roleSvc.audit(roleSvc.actorOf(req), "seller.register", "User", row.user?._id, { type: row.type, initialStock: Number(b.initialStock || 0) }, req.ip);
+  await roleSvc.audit(roleSvc.actorOf(req), "seller.register", "User", row.user?._id, { type: row.type, initialStock: mainAdmin ? Number(b.initialStock || 0) : 0, initialBalance: mainAdmin ? Number(b.initialBalance || 0) : 0 }, req.ip);
   return { __message: "Seller licence issued.", row };
 });
 

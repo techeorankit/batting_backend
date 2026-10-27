@@ -132,10 +132,11 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
   assert.equal(row.name, "Dubai Fast Pay");
   assert.ok((await User.findById(agent._id).lean()).displayRoles.includes("super_coin_seller"));
   await assert.rejects(seller.register({ actor, uniqueId: agent.uniqueId }), /already has a seller licence/);
-  assert.deepEqual((await seller.info(agent._id)).sources.map((s) => s.key), ["trade"]); //no Balance coins yet
+  //a super supplier sees both accounts, also the empty Balance
+  assert.deepEqual((await seller.info(agent._id)).sources.map((s) => `${s.key}:${s.coins}`), ["balance:0", "trade:500000"]);
   //an account the admin switches off disappears and cannot be used
   await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: false } });
-  assert.deepEqual((await seller.info(agent._id)).sources, []);
+  assert.deepEqual((await seller.info(agent._id)).sources.map((s) => s.key), ["balance"]);
   await assert.rejects(seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "off1" }), /turned off/);
   await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: true } });
 

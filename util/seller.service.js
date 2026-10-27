@@ -58,9 +58,9 @@ const info = async (userId) => {
     tradeEnabled: enabledOf(licence, me).trade,
     //Balance + Trade Account together (only the switched-on ones)
     totalCoins: totalOf(me, licence),
-    //accounts the app shows: switched on by the admin and holding coins
+    //accounts the app shows, even at 0 coins: Balance for every seller, Trade Account for super suppliers (unless switched off)
     sources: Object.entries(ACCOUNTS)
-      .filter(([key, a]) => enabledOf(licence, me)[key] && (me[a.field] || 0) > 0)
+      .filter(([key]) => enabledOf(licence, me)[key])
       .map(([key, a]) => ({ key, label: a.label, coins: me[a.field] || 0 })),
     canRecharge: enabledOf(licence, me).balance,
     last24h: { coins: today[0]?.coins || 0, transfers: today[0]?.count || 0 } };
