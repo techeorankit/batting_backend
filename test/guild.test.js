@@ -58,13 +58,13 @@ test("guild information: create, search, revise, delete (disband) with operation
 
 test("guild members: add, full guild, roles and owner transfer, remove, filters and income summary", async () => {
   const owner = await user("Owner");
-  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "U Love H", maxMembers: 3 });
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "U Love H", maxMembers: 2 });
   const a = await user("Anchor A", { identity: "dev-a" });
   const b = await user("Anchor B");
   const c = await user("Anchor C");
   await svc.addMember({ actor, guild: g.familyId, dreamId: a.uniqueId });
   await svc.addMember({ actor, guild: g.familyId, dreamId: b.uniqueId, role: "admin" });
-  await assert.rejects(svc.addMember({ actor, guild: g.familyId, dreamId: c.uniqueId }), /full/);
+  assert.equal((await Family.findById(g._id).lean()).maxMembers, 3); //the panel adds past the limit; it grows
   await assert.rejects(svc.addMember({ actor, guild: g.familyId, dreamId: a.uniqueId }), /already in a guild/);
 
   //income: gifts the anchors received
@@ -206,4 +206,50 @@ test("guild information: agency page fields, enable/disable toggle, edit agency 
   assert.ok(!(await svc.guilds({ isBlock: "false", limit: 100 })).rows.some((r) => String(r._id) === String(agency._id)));
   assert.equal((await svc.setBlock({ id: agency._id, isBlock: false })).isBlock, false);
   await assert.rejects(svc.setBlock({ id: g._id }), /Agency not found/);
+});
+
+test("add member by picking an agency: its guild page, a new page for its owner, or the user becomes owner", async () => {
+  const Agency = require("../models/agency.model");
+  //agency with a guild page
+  const boss = await user("Pick Boss");
+  const g = await svc.createGuild({ actor, ownerDream: boss.uniqueId, name: "Pick Agency" });
+  const agency = await Agency.findOne({ ownerUserId: boss._id }).lean();
+  const m1 = await user("Pick One");
+  const r1 = await svc.addMember({ actor, kind: "agency", id: agency._id, dreamId: m1.uniqueId });
+  assert.deepEqual([r1.guildId, r1.role], [g.familyId, "member"]);
+  assert.deepEqual((await Agency.findById(agency._id).lean()).memberUserIds.map(String), [String(m1._id)]);
+
+  //agency with an owner but no guild page: the page opens for the owner
+  const owner2 = await user("No Page Owner");
+  const noPage = await Agency.create({ agencyCode: "AG222222", name: "No Page", ownerUserId: owner2._id });
+  const m2 = await user("Pick Two");
+  const r2 = await svc.addMember({ actor, kind: "agency", id: noPage._id, dreamId: m2.uniqueId, role: "admin" });
+  const fam2 = await Family.findOne({ agencyId: noPage._id }).lean();
+  assert.deepEqual([r2.guildId, r2.role, String(fam2.ownerId), fam2.memberCount], [fam2.familyId, "admin", String(owner2._id), 2]);
+
+  //agency without owner: the first user added becomes owner
+  const bare = await Agency.create({ agencyCode: "AG333333", name: "Bare" });
+  const m3 = await user("Pick Three");
+  const r3 = await svc.addMember({ actor, kind: "agency", id: bare._id, dreamId: m3.uniqueId });
+  assert.equal(r3.role, "owner");
+  assert.equal(String((await Agency.findById(bare._id).lean()).ownerUserId), String(m3._id));
+
+  //typed agency code works too; a member of another agency or a disabled agency is refused
+  const m4 = await user("Pick Four");
+  assert.equal((await svc.addMember({ actor, guild: "AG333333", dreamId: m4.uniqueId })).guildId, r3.guildId);
+  await Agency.updateOne({ _id: agency._id }, { $addToSet: { memberUserIds: (await user("Elsewhere"))._id } });
+  const elsewhere = await User.findOne({ name: "Elsewhere" }).lean();
+  await assert.rejects(svc.addMember({ actor, kind: "agency", id: bare._id, dreamId: elsewhere.uniqueId }), /already in agency Pick Agency/);
+  await svc.setBlock({ id: bare._id, isBlock: true });
+  await assert.rejects(svc.addMember({ actor, kind: "agency", id: bare._id, dreamId: (await user("Late"))._id && (await User.findOne({ name: "Late" }).lean()).uniqueId }), /disabled/);
+  await assert.rejects(svc.addMember({ actor, kind: "agency", id: new mongoose.Types.ObjectId(), dreamId: m4.uniqueId }), /already in a guild/);
+});
+
+test("guild picker search: name, guild id, agency code or owner id", async () => {
+  const owner = await user("Searcher Boss");
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Zebra Search" });
+  for (const term of ["zebra", g.familyId, g.agencyCode.slice(0, 5), owner.uniqueId]) {
+    assert.ok((await svc.guilds({ q: term, limit: 50 })).rows.some((r) => r.familyId === g.familyId), term);
+  }
+  assert.equal((await svc.guilds({ q: "no-such-thing" })).total, 0);
 });

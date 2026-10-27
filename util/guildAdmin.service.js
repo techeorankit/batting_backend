@@ -67,7 +67,7 @@ const newGuildCode = async () => {
 
 const familyOf = (agencyId) => Family.findOne({ agencyId, isDisbanded: false }).sort({ createdAt: -1 });
 
-/** filters: guildId (guild id or agency code), name, ownerDream */
+/** filters: guildId (guild id or agency code), name, ownerDream, isBlock, q (any of them) */
 const guilds = async (q = {}) => {
   const { limit, skip } = paging(q);
   const code = clean(q.guildId, 20);
@@ -77,6 +77,14 @@ const guilds = async (q = {}) => {
   if (name) match.name = { $regex: escape(name), $options: "i" };
   if (clean(q.ownerDream, 20)) match.ownerId = (await findUser(q.ownerDream))?._id || null;
   if (q.isBlock === "true" || q.isBlock === "false") match.isBlock = q.isBlock === "true";
+  //one box for pickers: name, guild id, agency code or owner Dream ID
+  const any = clean(q.q, 30);
+  if (any) {
+    const or = [{ name: { $regex: escape(any), $options: "i" } }, { guildId: any }, { agencyCode: { $regex: `^${escape(any)}`, $options: "i" } }];
+    const who = await findUser(any);
+    if (who) or.push({ ownerId: who._id });
+    match.$and = [{ $or: or }];
+  }
   const page = [{ $match: match }, { $sort: { createdAt: -1, _id: -1 } }];
   const fromAgencies = [
     {
@@ -363,16 +371,63 @@ const members = async (q = {}) => {
   };
 };
 
-/** Add a user (in no guild yet) to a guild as member or admin. */
-const addMember = async ({ actor, guild, dreamId, role = "member" }) => {
-  const family = await findGuild(guild);
-  if (!family) throw new GuildError("Guild not found.");
+/** The agency's guild page in the app, made now (owned by ownerId) when it has none yet. */
+const openGuildFor = async ({ actor, agency, ownerId }) => {
+  if (await FamilyMember.exists({ userId: ownerId })) throw new GuildError("The agency owner is already in another guild.");
+  const family = await Family.create({ familyId: await newGuildCode(), name: clean(agency.name, 30) || "Agency", image: agency.image || "", ownerId, agencyId: agency._id, maxMembers: 500 });
+  try {
+    await FamilyMember.create({ familyId: family._id, userId: ownerId, role: "owner" });
+  } catch (error) {
+    await Family.deleteOne({ _id: family._id });
+    throw new GuildError("The agency owner is already in another guild.");
+  }
+  await User.updateOne({ _id: ownerId }, { $set: { familyId: family._id } });
+  await guildLog({ family, users: ownerId, type: "create", operator: actor, detail: "guild page opened for the agency" });
+  return family.toObject();
+};
+
+/**
+ * Add a user (in no guild yet) to a guild as member or admin. The guild is picked by its row in the list
+ * (kind + id: an agency or an app guild) or typed (guild id / agency code). An agency without a guild page gets
+ * one now; when it has no owner either, the user added becomes its owner.
+ */
+const addMember = async ({ actor, guild, id, kind, dreamId, role = "member" }) => {
   const user = await findUser(dreamId);
   if (!user) throw new GuildError("No user with this Dream ID.");
   if (await FamilyMember.exists({ userId: user._id })) throw new GuildError("This user is already in a guild.");
+
+  let agency = null;
+  let family = null;
+  if (kind === "agency") agency = await Agency.findById(mongoose.Types.ObjectId.isValid(id) ? id : null).lean();
+  else if (kind === "guild") family = await findGuild(id);
+  else {
+    family = await findGuild(guild);
+    if (!family && clean(guild, 20)) agency = await Agency.findOne({ agencyCode: clean(guild, 20) }).lean();
+  }
+  if (kind === "agency" && !agency) throw new GuildError("Agency not found.");
+  if (agency) {
+    if (agency.isBlock) throw new GuildError("This agency is disabled. Enable it first.");
+    const other = await Agency.findOne({ _id: { $ne: agency._id }, $or: [{ memberUserIds: user._id }, { ownerUserId: user._id }] }).select("name agencyCode").lean();
+    if (other) throw new GuildError(`This user is already in agency ${other.name || other.agencyCode}.`);
+    family = (await familyOf(agency._id))?.toObject() || null;
+    if (!family && !agency.ownerUserId) {
+      //no owner yet: the user added leads the agency
+      family = await openGuildFor({ actor, agency, ownerId: user._id });
+      await Agency.updateOne({ _id: agency._id }, { $set: { ownerUserId: user._id }, $pull: { memberUserIds: user._id } });
+      return { guildId: family.familyId, dreamId: idOf(user), role: "owner", agency: agency.name };
+    }
+    if (!family) family = await openGuildFor({ actor, agency, ownerId: agency.ownerUserId });
+  }
+  if (!family) throw new GuildError("Guild not found.");
+
   const r = role === "admin" ? "admin" : "member";
-  const fam = await Family.findOneAndUpdate({ _id: family._id, isDisbanded: false, $expr: { $lt: ["$memberCount", "$maxMembers"] } }, { $inc: { memberCount: 1 } }, { new: true }).lean();
-  if (!fam) throw new GuildError("This guild is full. Raise its max members first.");
+  //the panel may add past the guild's member limit (it grows with it, up to 500)
+  const fam = await Family.findOneAndUpdate(
+    { _id: family._id, isDisbanded: false, memberCount: { $lt: 500 } },
+    [{ $set: { memberCount: { $add: ["$memberCount", 1] }, maxMembers: { $max: ["$maxMembers", { $add: ["$memberCount", 1] }] } } }],
+    { new: true },
+  ).lean();
+  if (!fam) throw new GuildError("This guild is full (500 members).");
   try {
     await FamilyMember.create({ familyId: family._id, userId: user._id, role: r });
   } catch (error) {
@@ -385,7 +440,7 @@ const addMember = async ({ actor, guild, dreamId, role = "member" }) => {
   ]);
   if (family.agencyId) await Agency.updateOne({ _id: family.agencyId }, { $addToSet: { memberUserIds: user._id } });
   await guildLog({ family, users: user._id, type: "add", operator: actor, detail: `added as ${r}` });
-  return { guildId: family.familyId, dreamId: idOf(user), role: r };
+  return { guildId: family.familyId, dreamId: idOf(user), role: r, agency: agency?.name || family.name };
 };
 
 /** Revise a member's role: member / admin, or owner (the old owner becomes admin). */

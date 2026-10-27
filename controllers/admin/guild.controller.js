@@ -61,9 +61,9 @@ exports.members = action("members", (req) => svc.members(req.query || {}));
 
 exports.addMember = action("addMember", async (req) => {
   const b = req.body || {};
-  const r = await svc.addMember({ actor: actor(req), guild: b.guild, dreamId: b.dreamId, role: b.role });
+  const r = await svc.addMember({ actor: actor(req), guild: b.guild, id: b.id, kind: b.kind, dreamId: b.dreamId, role: b.role });
   await roleSvc.audit(actor(req), "guild.addMember", "Family", null, r, req.ip);
-  return { __message: `${r.dreamId} added to guild ${r.guildId}.`, data: r };
+  return { __message: `${r.dreamId} added to ${r.agency || "guild"} (${r.guildId})${r.role === "owner" ? " as owner" : ""}.`, data: r };
 });
 
 exports.setRole = action("setRole", async (req) => {
