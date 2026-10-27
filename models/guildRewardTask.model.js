@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 
-//Guild Reward: host timing tasks ("stay on mic N minutes today / this week") and what they pay out
+//Room Reward (code name Guild Reward): host timing levels Lv.1–Lv.5 ("stay on mic N minutes today / this week")
+//and what each level pays out
 const GUILD_REWARD_TYPES = ["coins", "giftbox", "frame", "entry", "medal"];
 
 const rewardSchema = new mongoose.Schema(
@@ -18,6 +19,7 @@ const rewardSchema = new mongoose.Schema(
 
 const guildRewardTaskSchema = new mongoose.Schema(
   {
+    level: { type: Number, min: 1, max: 5, default: null }, //Lv.1–Lv.5; claimed in order within the period
     title: { type: String, trim: true, required: true },
     description: { type: String, trim: true, default: "" },
     period: { type: String, enum: ["daily", "weekly"], default: "daily" },
@@ -30,7 +32,7 @@ const guildRewardTaskSchema = new mongoose.Schema(
   { timestamps: true, versionKey: false },
 );
 
-guildRewardTaskSchema.index({ isActive: 1, sort: 1 });
+guildRewardTaskSchema.index({ isActive: 1, period: 1, level: 1 });
 
 module.exports = mongoose.model("GuildRewardTask", guildRewardTaskSchema);
 module.exports.GUILD_REWARD_TYPES = GUILD_REWARD_TYPES;

@@ -67,13 +67,14 @@ test("tasks and claims: coins, gift box, frame, entry, medal; once per period; g
   const frame = await StoreItem.create({ category: "frame", name: "Gold Frame", price: 0, isActive: false });
   const entry = await StoreItem.create({ category: "entry", name: "Fire Entry", price: 0 });
   const medal = await Medal.create({ name: "Host Star", metric: "manual" });
-  await assert.rejects(svc.createTask({ title: "Bad", minutes: 10, rewards: [{ type: "frame", itemId: entry._id, days: 3 }] }), /Choose a frame/);
-  await assert.rejects(svc.createTask({ title: "Bad", minutes: 10, rewards: [] }), /at least one reward/);
-  await assert.rejects(svc.createTask({ title: "Bad", minutes: 10, rewards: [{ type: "giftbox", minCoins: 50, maxCoins: 10 }] }), /Gift box/);
-  await assert.rejects(svc.createTask({ title: "Bad", minutes: 2000, rewards: [{ type: "coins", coins: 1 }] }), /1 to 1440/);
+  await assert.rejects(svc.createTask({ title: "Bad", level: 1, minutes: 10, rewards: [{ type: "frame", itemId: entry._id, days: 3 }] }), /Choose a frame/);
+  await assert.rejects(svc.createTask({ title: "Bad", level: 1, minutes: 10, rewards: [] }), /at least one reward/);
+  await assert.rejects(svc.createTask({ title: "Bad", level: 1, minutes: 10, rewards: [{ type: "giftbox", minCoins: 50, maxCoins: 10 }] }), /Gift box/);
+  await assert.rejects(svc.createTask({ title: "Bad", level: 1, minutes: 2000, rewards: [{ type: "coins", coins: 1 }] }), /1 to 1440/);
 
   const daily = await svc.createTask({
     title: "Mic 10 minutes",
+    level: 1,
     minutes: 10,
     rewards: [
       { type: "coins", coins: 100 },
@@ -83,7 +84,7 @@ test("tasks and claims: coins, gift box, frame, entry, medal; once per period; g
       { type: "medal", medalId: medal._id, days: 0 },
     ],
   });
-  const weekly = await svc.createTask({ title: "Week 15 minutes", period: "weekly", minutes: 15, guildOnly: false, rewards: [{ type: "coins", coins: 50 }] });
+  const weekly = await svc.createTask({ title: "Week 15 minutes", level: 1, period: "weekly", minutes: 15, guildOnly: false, rewards: [{ type: "coins", coins: 50 }] });
 
   const boss = await user("Guild Boss");
   await guilds.createGuild({ actor, ownerDream: boss.uniqueId, name: "Reward Guild" });
@@ -144,13 +145,67 @@ test("tasks and claims: coins, gift box, frame, entry, medal; once per period; g
   assert.deepEqual([opts.frames.length, opts.entries.length, opts.medals.length >= 1], [1, 1, true]);
 });
 
-test("default tasks are created once and use Mall items when there are any", async () => {
+test("levels: one per level, more minutes per level, claimed in order", async () => {
+  await GuildRewardTask.deleteMany({});
+  const coins = (c) => [{ type: "coins", coins: c }];
+  const l1 = await svc.createTask({ title: "30 minutes", level: 1, minutes: 30, guildOnly: false, rewards: coins(10) });
+  const l3 = await svc.createTask({ title: "2 hours", level: 3, minutes: 120, guildOnly: false, rewards: coins(30) });
+  await assert.rejects(svc.createTask({ title: "dup", level: 1, minutes: 20, rewards: coins(1) }), /Lv.1 already exists/);
+  await assert.rejects(svc.createTask({ title: "low", level: 2, minutes: 30, rewards: coins(1) }), /more mic minutes than Lv.1/);
+  await assert.rejects(svc.createTask({ title: "high", level: 2, minutes: 120, rewards: coins(1) }), /fewer mic minutes than Lv.3/);
+  await assert.rejects(svc.createTask({ title: "six", level: 6, minutes: 500, rewards: coins(1) }), /level from 1 to 5/);
+  const l2 = await svc.createTask({ title: "1 hour", level: 2, minutes: 60, guildOnly: false, rewards: coins(20) });
+  await svc.createTask({ title: "weekly one", level: 1, period: "weekly", minutes: 30, guildOnly: false, rewards: coins(5) }); //own track
+  await assert.rejects(svc.updateTask(l3._id, { title: "2 hours", level: 3, minutes: 50, rewards: coins(30) }), /more mic minutes than Lv.2/);
+
+  const u = await user("Level Host", { coin: 0 });
+  await HostTime.create({ userId: u._id, day: svc.dayKey(AT), minutes: 130 });
+  let view = await svc.tasksFor(u._id, AT);
+  assert.deepEqual(view.tasks.filter((t) => t.period === "daily").map((t) => [t.level, t.status]), [[1, "claimable"], [2, "previous"], [3, "previous"]]);
+  assert.deepEqual(view.levels.daily, { current: 0, max: 3, count: 3 });
+  await assert.rejects(svc.claim({ userId: u._id, taskId: l2._id, at: AT }), /Claim Lv.1 first/);
+  assert.equal((await svc.claim({ userId: u._id, taskId: l1._id, at: AT })).level, 1);
+  view = await svc.tasksFor(u._id, AT);
+  assert.deepEqual(view.tasks.filter((t) => t.period === "daily").map((t) => t.status), ["claimed", "claimable", "previous"]);
+  await svc.claim({ userId: u._id, taskId: l2._id, at: AT });
+  await svc.claim({ userId: u._id, taskId: l3._id, at: AT });
+  view = await svc.tasksFor(u._id, AT);
+  assert.deepEqual([view.levels.daily.current, (await User.findById(u._id).lean()).coin], [3, 60]);
+  assert.equal(view.levels.weekly.current, 0);
+  assert.match((await svc.claims({ dreamId: u.uniqueId })).rows[0].taskTitle, /^Lv.3 /);
+  //a level switched off no longer blocks the next one
+  const u2 = await user("Skip Host");
+  await HostTime.create({ userId: u2._id, day: svc.dayKey(AT), minutes: 70 });
+  await svc.updateTask(l1._id, { isActive: false });
+  assert.equal((await svc.claim({ userId: u2._id, taskId: l2._id, at: AT })).level, 2);
+});
+
+test("default levels: 5 daily levels once; the first unlevelled seed is replaced", async () => {
   await GuildRewardTask.deleteMany({});
   assert.equal(await svc.ensureDefaults(), true);
   assert.equal(await svc.ensureDefaults(), false);
-  const tasks = await GuildRewardTask.find({}).sort({ sort: 1 }).lean();
-  assert.equal(tasks.length, 5);
+  let tasks = await GuildRewardTask.find({}).sort({ level: 1 }).lean();
+  assert.deepEqual(tasks.map((t) => [t.level, t.minutes, t.period]), [[1, 30, "daily"], [2, 60, "daily"], [3, 120, "daily"], [4, 180, "daily"], [5, 300, "daily"]]);
   const types = tasks.flatMap((t) => t.rewards.map((r) => r.type));
   for (const t of ["coins", "giftbox", "frame", "entry", "medal"]) assert.ok(types.includes(t), t);
   assert.ok(await Medal.exists({ name: "Golden Host" }));
+
+  //the first version (no levels, untouched) becomes the level set
+  await GuildRewardTask.deleteMany({});
+  const old = ["Mic 30 minutes", "Mic 1 hour", "Mic 2 hours", "Mic 3 hours"].map((title, i) => ({ title, minutes: [30, 60, 120, 180][i], rewards: [{ type: "coins", coins: 1 }] }));
+  await GuildRewardTask.insertMany([...old, { title: "Weekly host 10 hours", period: "weekly", minutes: 600, rewards: [{ type: "coins", coins: 1 }] }]);
+  assert.equal(await svc.ensureDefaults(), true);
+  tasks = await GuildRewardTask.find({}).lean();
+  assert.deepEqual([tasks.length, tasks.every((t) => t.level >= 1 && t.period === "daily")], [5, true]);
+
+  //edited tasks without levels get levels by their minutes
+  await GuildRewardTask.deleteMany({});
+  await GuildRewardTask.insertMany([
+    { title: "B", minutes: 90, rewards: [{ type: "coins", coins: 1 }] },
+    { title: "A", minutes: 20, rewards: [{ type: "coins", coins: 1 }] },
+    { title: "W", period: "weekly", minutes: 600, rewards: [{ type: "coins", coins: 1 }] },
+  ]);
+  await svc.ensureDefaults();
+  const by = Object.fromEntries((await GuildRewardTask.find({}).lean()).map((t) => [t.title, t.level]));
+  assert.deepEqual(by, { A: 1, B: 2, W: 1 });
 });

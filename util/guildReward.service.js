@@ -1,4 +1,4 @@
-//Guild Reward: host timing. Minutes on a party-room mic seat are counted every minute (HostTime); tasks pay
+//Room Reward (code name Guild Reward): host timing in 5 levels. Minutes on a party-room mic seat are counted every minute (HostTime); tasks pay
 //coins, a gift box (random coins), a frame, an entry effect or a medal once the minutes of the day / week are reached.
 const crypto = require("crypto");
 const mongoose = require("mongoose");
@@ -23,6 +23,7 @@ const DAY = 24 * 3600 * 1000;
 const IST = 5.5 * 3600 * 1000;
 const { GUILD_REWARD_TYPES } = GuildRewardTask;
 const ITEM_TYPES = ["frame", "entry"];
+const MAX_LEVEL = 5;
 
 const clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
 const oid = (v) => (mongoose.Types.ObjectId.isValid(v) ? new mongoose.Types.ObjectId(String(v)) : null);
@@ -141,55 +142,79 @@ const grantMedal = async (userId, medalId, days) => {
 
 const membershipOf = (userId) => FamilyMember.findOne({ userId: oid(userId) }).select("familyId role").lean();
 
-/** The trophy panel: today's / this week's mic minutes and every active task with its state. */
+/** The trophy panel: today's / this week's mic minutes and the levels (Lv.1–Lv.5) of each period with their state. */
 const tasksFor = async (userId, at = new Date()) => {
   const [tasks, member, today, week] = await Promise.all([
-    GuildRewardTask.find({ isActive: true }).sort({ sort: 1, minutes: 1, createdAt: 1 }).lean(),
+    GuildRewardTask.find({ isActive: true, level: { $gte: 1 } }).sort({ period: 1, level: 1 }).lean(),
     membershipOf(userId),
     minutesFor(userId, "daily", at),
     minutesFor(userId, "weekly", at),
   ]);
   const claims = await GuildRewardClaim.find({ userId: oid(userId), taskId: { $in: tasks.map((t) => t._id) }, periodKey: { $in: [dayKey(at), weekKey(at)] } }).select("taskId periodKey").lean();
   const claimed = new Set(claims.map((c) => `${c.taskId}:${c.periodKey}`));
+  const isClaimed = (t) => claimed.has(`${t._id}:${periodKey(t.period, at)}`);
   const show = await resolveRewards(tasks);
   const family = member ? await Family.findById(member.familyId).select("familyId name").lean() : null;
+  //current level of a period = the highest level claimed with every level below it claimed too
+  const levels = {};
+  for (const period of ["daily", "weekly"]) {
+    const track = tasks.filter((t) => t.period === period);
+    if (!track.length) continue;
+    let current = 0;
+    for (const t of track) {
+      if (!isClaimed(t)) break;
+      current = t.level;
+    }
+    levels[period] = { current, max: track[track.length - 1].level, count: track.length };
+  }
   return {
     today,
     week,
     inGuild: Boolean(member),
     guild: family ? { guildId: family.familyId, name: family.name } : null,
     resetsAt: { daily: periodEnd("daily", at), weekly: periodEnd("weekly", at) },
+    levels,
     tasks: tasks.map((t) => {
       const progress = t.period === "weekly" ? week : today;
-      const done = claimed.has(`${t._id}:${periodKey(t.period, at)}`);
-      const locked = t.guildOnly && !member;
+      const previousDone = tasks.filter((x) => x.period === t.period && x.level < t.level).every(isClaimed);
+      const status = isClaimed(t) ? "claimed" : t.guildOnly && !member ? "locked" : !previousDone ? "previous" : progress >= t.minutes ? "claimable" : "progress";
       return {
         _id: t._id,
+        level: t.level,
         title: t.title,
         description: t.description,
         period: t.period,
         minutes: t.minutes,
         guildOnly: t.guildOnly,
         progress: Math.min(progress, t.minutes),
-        status: done ? "claimed" : locked ? "locked" : progress >= t.minutes ? "claimable" : "progress",
+        status,
         rewards: (t.rewards || []).map(show),
       };
     }),
   };
 };
 
-/** Claim a finished task once per period; items go to the Bag, the medal to the profile, coins to the balance. */
+/**
+ * Claim a level once per period, in order (Lv.1 before Lv.2 ...); items go to the Bag, the medal to the profile,
+ * coins to the balance.
+ */
 const claim = async ({ userId, taskId, at = new Date() }) => {
-  const task = await GuildRewardTask.findOne({ _id: oid(taskId), isActive: true }).lean();
+  const task = await GuildRewardTask.findOne({ _id: oid(taskId), isActive: true, level: { $gte: 1 } }).lean();
   if (!task) throw new GuildRewardError("This reward is not available.");
   const member = await membershipOf(userId);
   if (task.guildOnly && !member) throw new GuildRewardError("Join a guild (agency) to claim this reward.");
+  const lower = await GuildRewardTask.find({ isActive: true, period: task.period, level: { $gte: 1, $lt: task.level } }).select("_id level").sort({ level: 1 }).lean();
+  if (lower.length) {
+    const done = new Set((await GuildRewardClaim.find({ userId: oid(userId), taskId: { $in: lower.map((t) => t._id) }, periodKey: periodKey(task.period, at) }).select("taskId").lean()).map((c) => String(c.taskId)));
+    const missing = lower.find((t) => !done.has(String(t._id)));
+    if (missing) throw new GuildRewardError(`Claim Lv.${missing.level} first.`);
+  }
   const minutes = await minutesFor(userId, task.period, at);
-  if (minutes < task.minutes) throw new GuildRewardError(`Stay on the mic ${task.minutes - minutes} more minute(s) to claim this reward.`);
+  if (minutes < task.minutes) throw new GuildRewardError(`Stay on the mic ${task.minutes - minutes} more minute(s) to reach Lv.${task.level}.`);
 
   let row;
   try {
-    row = await GuildRewardClaim.create({ userId, taskId: task._id, taskTitle: task.title, period: task.period, periodKey: periodKey(task.period, at), minutes, familyId: member?.familyId || null });
+    row = await GuildRewardClaim.create({ userId, taskId: task._id, taskTitle: `Lv.${task.level} ${task.title}`, period: task.period, periodKey: periodKey(task.period, at), minutes, familyId: member?.familyId || null });
   } catch (error) {
     if (error?.code === 11000) throw new GuildRewardError(task.period === "weekly" ? "Already claimed this week." : "Already claimed today.");
     throw error;
@@ -215,21 +240,23 @@ const claim = async ({ userId, taskId, at = new Date() }) => {
   }
   await GuildRewardClaim.updateOne({ _id: row._id }, { $set: { given, coins, status: "done" } });
   const balance = await User.findById(userId).select("coin").lean();
-  return { claimId: row._id, given, coins, coin: balance?.coin ?? 0 };
+  return { claimId: row._id, level: task.level, given, coins, coin: balance?.coin ?? 0 };
 };
 
 // ───────── Admin ─────────
 
 const checkTask = async (body) => {
   const title = clean(body.title, 60);
-  if (title.length < 2) throw new GuildRewardError("Enter a task title.");
+  if (title.length < 2) throw new GuildRewardError("Enter a level title.");
   const period = body.period === "weekly" ? "weekly" : "daily";
+  const level = parseInt(body.level, 10);
+  if (!Number.isFinite(level) || level < 1 || level > MAX_LEVEL) throw new GuildRewardError(`Choose a level from 1 to ${MAX_LEVEL}.`);
   const minutes = parseInt(body.minutes, 10);
   const maxMinutes = period === "weekly" ? 7 * 1440 : 1440;
   if (!Number.isFinite(minutes) || minutes < 1 || minutes > maxMinutes) throw new GuildRewardError(`Mic minutes must be 1 to ${maxMinutes} for a ${period} task.`);
   const list = Array.isArray(body.rewards) ? body.rewards : [];
   if (!list.length) throw new GuildRewardError("Add at least one reward.");
-  if (list.length > 10) throw new GuildRewardError("At most 10 rewards per task.");
+  if (list.length > 10) throw new GuildRewardError("At most 10 rewards per level.");
   const rewards = [];
   for (const r of list) {
     if (!GUILD_REWARD_TYPES.includes(r?.type)) throw new GuildRewardError("Unknown reward type.");
@@ -256,6 +283,7 @@ const checkTask = async (body) => {
     }
   }
   return {
+    level,
     title,
     description: clean(body.description, 200),
     period,
@@ -268,7 +296,7 @@ const checkTask = async (body) => {
 };
 
 const adminTasks = async () => {
-  const tasks = await GuildRewardTask.find({}).sort({ sort: 1, minutes: 1, createdAt: 1 }).lean();
+  const tasks = await GuildRewardTask.find({}).sort({ period: 1, level: 1, minutes: 1 }).lean();
   const show = await resolveRewards(tasks);
   const today = dayKey();
   const counts = await GuildRewardClaim.aggregate([{ $match: { taskId: { $in: tasks.map((t) => t._id) } } }, { $group: { _id: "$taskId", total: { $sum: 1 }, today: { $sum: { $cond: [{ $eq: ["$periodKey", today] }, 1, 0] } } } }]);
@@ -276,17 +304,33 @@ const adminTasks = async () => {
   return tasks.map((t) => ({ ...t, rewards: (t.rewards || []).map(show), claims: cm.get(String(t._id))?.total || 0, claimsToday: cm.get(String(t._id))?.today || 0 }));
 };
 
-const createTask = async (body) => (await GuildRewardTask.create(await checkTask(body))).toObject();
+/** each period has one task per level, and a higher level always needs more mic minutes */
+const checkLevel = async (data, exceptId = null) => {
+  const others = await GuildRewardTask.find({ period: data.period, level: { $gte: 1 }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).select("level minutes").lean();
+  if (others.some((t) => t.level === data.level)) throw new GuildRewardError(`Lv.${data.level} already exists for ${data.period} rewards. Edit it instead.`);
+  const below = others.filter((t) => t.level < data.level).sort((a, b) => b.level - a.level)[0];
+  const above = others.filter((t) => t.level > data.level).sort((a, b) => a.level - b.level)[0];
+  if (below && data.minutes <= below.minutes) throw new GuildRewardError(`Lv.${data.level} needs more mic minutes than Lv.${below.level} (${below.minutes}).`);
+  if (above && data.minutes >= above.minutes) throw new GuildRewardError(`Lv.${data.level} needs fewer mic minutes than Lv.${above.level} (${above.minutes}).`);
+};
+
+const createTask = async (body) => {
+  const data = await checkTask(body);
+  await checkLevel(data);
+  return (await GuildRewardTask.create({ ...data, sort: data.level })).toObject();
+};
 
 const updateTask = async (id, body) => {
   const task = await GuildRewardTask.findById(oid(id));
-  if (!task) throw new GuildRewardError("Task not found.");
+  if (!task) throw new GuildRewardError("Level not found.");
   //quick switches (active / sort) without the whole form
   if (body.rewards === undefined && body.title === undefined) {
     if (body.isActive !== undefined) task.isActive = body.isActive === true || body.isActive === "true";
     if (body.guildOnly !== undefined) task.guildOnly = body.guildOnly === true || body.guildOnly === "true";
   } else {
-    Object.assign(task, await checkTask(body));
+    const data = await checkTask(body);
+    await checkLevel(data, task._id);
+    Object.assign(task, { ...data, sort: data.level });
   }
   await task.save();
   return task.toObject();
@@ -294,7 +338,7 @@ const updateTask = async (id, body) => {
 
 const removeTask = async (id) => {
   const task = await GuildRewardTask.findByIdAndDelete(oid(id)).lean();
-  if (!task) throw new GuildRewardError("Task not found.");
+  if (!task) throw new GuildRewardError("Level not found.");
   return { _id: task._id, title: task.title };
 };
 
@@ -384,43 +428,67 @@ const hostTimes = async (q = {}) => {
   };
 };
 
-/** First start: a ready-made set of tasks (editable in the panel). Uses Mall frames / entry effects when there are any. */
-const ensureDefaults = async () => {
-  if (await GuildRewardTask.exists({})) return false;
+//the first version's seed (no levels): replaced by the level set while nobody has claimed from it
+const OLD_DEFAULT_TITLES = ["Mic 30 minutes", "Mic 1 hour", "Mic 2 hours", "Mic 3 hours", "Weekly host 10 hours"];
+
+const defaultLevels = async () => {
   const [frame, entry] = await Promise.all([
     StoreItem.findOne({ category: "frame" }).sort({ isActive: -1, sort: 1 }).select("_id").lean(),
     StoreItem.findOne({ category: "entry" }).sort({ isActive: -1, sort: 1 }).select("_id").lean(),
   ]);
   let medal = await Medal.findOne({ name: "Golden Host" }).select("_id").lean();
-  if (!medal) medal = await Medal.create({ name: "Golden Host", description: "Guild Reward: 10 hours on the mic in one week", category: "activity", metric: "manual", isActive: true, sort: 50 });
-  const tasks = [
-    { title: "Mic 30 minutes", description: "Stay on a mic seat 30 minutes today", period: "daily", minutes: 30, rewards: [{ type: "coins", coins: 500 }], sort: 1 },
-    { title: "Mic 1 hour", description: "Stay on a mic seat 1 hour today", period: "daily", minutes: 60, rewards: [{ type: "giftbox", minCoins: 300, maxCoins: 1500 }], sort: 2 },
-    {
-      title: "Mic 2 hours",
-      description: "Stay on a mic seat 2 hours today",
-      period: "daily",
-      minutes: 120,
-      rewards: [...(frame ? [{ type: "frame", itemId: frame._id, days: 3 }] : []), { type: "coins", coins: 1000 }],
-      sort: 3,
-    },
-    {
-      title: "Mic 3 hours",
-      description: "Stay on a mic seat 3 hours today",
-      period: "daily",
-      minutes: 180,
-      rewards: entry ? [{ type: "entry", itemId: entry._id, days: 3 }, { type: "giftbox", minCoins: 1000, maxCoins: 3000 }] : [{ type: "giftbox", minCoins: 1000, maxCoins: 3000 }],
-      sort: 4,
-    },
-    { title: "Weekly host 10 hours", description: "Stay on a mic seat 10 hours this week", period: "weekly", minutes: 600, rewards: [{ type: "medal", medalId: medal._id, days: 7 }, { type: "coins", coins: 5000 }], sort: 5 },
+  if (!medal) medal = await Medal.create({ name: "Golden Host", description: "Room Reward: reached Lv.5", category: "activity", metric: "manual", isActive: true, sort: 50 });
+  const lv = (level, minutes, label, rewards) => ({ level, sort: level, title: label, description: `Stay on a mic seat ${label} today`, period: "daily", minutes, rewards, guildOnly: false, isActive: true });
+  return [
+    lv(1, 30, "30 minutes", [{ type: "coins", coins: 500 }]),
+    lv(2, 60, "1 hour", [{ type: "giftbox", minCoins: 300, maxCoins: 1500 }]),
+    lv(3, 120, "2 hours", [...(frame ? [{ type: "frame", itemId: frame._id, days: 3 }] : []), { type: "coins", coins: 1000 }]),
+    lv(4, 180, "3 hours", [...(entry ? [{ type: "entry", itemId: entry._id, days: 3 }] : []), { type: "giftbox", minCoins: 1000, maxCoins: 3000 }]),
+    lv(5, 300, "5 hours", [{ type: "medal", medalId: medal._id, days: 7 }, { type: "coins", coins: 5000 }]),
   ];
-  await GuildRewardTask.insertMany(tasks.map((t) => ({ ...t, guildOnly: true, isActive: true })));
-  console.log("Default Guild Reward tasks created.");
+};
+
+/**
+ * Start-up: 5 daily levels the first time (editable in the panel). Tasks from before levels existed get levels by
+ * their minutes (the untouched first seed is swapped for the level set).
+ */
+const ensureDefaults = async () => {
+  const all = await GuildRewardTask.find({}).lean();
+  if (!all.length) {
+    await GuildRewardTask.insertMany(await defaultLevels());
+    console.log("Default Room Reward levels created.");
+    return true;
+  }
+  const unlevelled = all.filter((t) => !(t.level >= 1));
+  if (!unlevelled.length) return false;
+  const isOldSeed =
+    all.length === OLD_DEFAULT_TITLES.length && all.every((t) => OLD_DEFAULT_TITLES.includes(t.title)) && !(await GuildRewardClaim.exists({ taskId: { $in: all.map((t) => t._id) } }));
+  if (isOldSeed) {
+    await GuildRewardTask.deleteMany({ _id: { $in: all.map((t) => t._id) } });
+    await GuildRewardTask.insertMany(await defaultLevels());
+    console.log("Room Reward: first task set replaced by 5 levels.");
+    return true;
+  }
+  for (const period of ["daily", "weekly"]) {
+    const track = all.filter((t) => t.period === period).sort((a, b) => (a.level || 99) - (b.level || 99) || a.minutes - b.minutes);
+    const used = new Set(track.filter((t) => t.level >= 1).map((t) => t.level));
+    let next = 1;
+    for (const t of track.filter((x) => !(x.level >= 1))) {
+      while (used.has(next)) next++;
+      if (next > MAX_LEVEL) await GuildRewardTask.updateOne({ _id: t._id }, { $set: { isActive: false } });
+      else {
+        await GuildRewardTask.updateOne({ _id: t._id }, { $set: { level: next, sort: next } });
+        used.add(next);
+      }
+    }
+  }
+  console.log("Room Reward: levels given to the earlier tasks.");
   return true;
 };
 
 module.exports = {
   GuildRewardError,
+  MAX_LEVEL,
   dayKey,
   weekKey,
   tick,

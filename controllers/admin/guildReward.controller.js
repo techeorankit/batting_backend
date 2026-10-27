@@ -20,19 +20,19 @@ exports.options = action("options", () => svc.options());
 exports.createTask = action("createTask", async (req) => {
   const t = await svc.createTask(req.body || {});
   await roleSvc.audit(actor(req), "guildReward.create", "GuildRewardTask", t._id, { title: t.title }, req.ip);
-  return { __message: `Task "${t.title}" created.`, data: t };
+  return { __message: `Lv.${t.level} "${t.title}" created.`, data: t };
 });
 
 exports.updateTask = action("updateTask", async (req) => {
   const t = await svc.updateTask(req.query.id, req.body || {});
   await roleSvc.audit(actor(req), "guildReward.update", "GuildRewardTask", t._id, { changed: Object.keys(req.body || {}) }, req.ip);
-  return { __message: "Task updated.", data: t };
+  return { __message: `Lv.${t.level} updated.`, data: t };
 });
 
 exports.deleteTask = action("deleteTask", async (req) => {
   const t = await svc.removeTask(req.query.id);
   await roleSvc.audit(actor(req), "guildReward.delete", "GuildRewardTask", t._id, { title: t.title }, req.ip);
-  return { __message: `Task "${t.title}" deleted.`, data: t };
+  return { __message: `Level "${t.title}" deleted.`, data: t };
 });
 
 exports.claims = action("claims", (req) => svc.claims(req.query || {}));

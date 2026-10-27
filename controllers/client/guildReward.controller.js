@@ -11,9 +11,9 @@ const handle = (name, fn) => async (req, res) => {
   }
 };
 
-//the trophy panel in party rooms
+//Room Reward: the trophy panel in party rooms
 exports.tasks = handle("tasks", (req) => svc.tasksFor(req.user.userId));
 exports.claim = handle("claim", async (req) => {
   const r = await svc.claim({ userId: req.user.userId, taskId: req.body?.taskId });
-  return { __message: `Reward claimed: ${r.given.map((g) => g.name).join(", ") || "done"}`, data: r };
+  return { __message: `Lv.${r.level} reward claimed: ${r.given.map((g) => g.name).join(", ") || "done"}`, data: r };
 });
