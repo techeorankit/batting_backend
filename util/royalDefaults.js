@@ -65,7 +65,9 @@ module.exports = async () => {
     const dest = path.join(__dirname, "..", rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!fs.existsSync(dest)) fs.copyFileSync(path.join(__dirname, "../assets/banners/party-default.jpg"), dest);
-    await Banner.create({ placement: "party", title: "Live chat room", image: rel, sort: 0 });
+    await Banner.create({ placements: ["party"], title: "Live chat room", image: rel, sort: 0 });
     console.log("Default Party banner created.");
   }
+  //banners saved before placements / dates existed: their single placement becomes the list, no expiry
+  await Banner.updateMany({ placements: { $exists: false } }, [{ $set: { placements: [{ $ifNull: ["$placement", "party"] }], startAt: { $ifNull: ["$startAt", "$createdAt"] }, endAt: null } }, { $unset: "placement" }]);
 };

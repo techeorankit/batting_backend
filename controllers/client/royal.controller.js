@@ -127,7 +127,8 @@ exports.announcements = handle("announcements", (req) => {
 // ───────── App banners ─────────
 exports.banners = handle("banners", (req) => {
   const placement = Banner.BANNER_PLACEMENTS.includes(req.query.placement) ? req.query.placement : "party";
-  return Banner.find({ placement, isActive: true }).sort({ sort: 1, createdAt: -1 }).limit(10).select("title image link").lean();
+  //switched on and inside its dates (no end date = no expiry)
+  return Banner.find(Banner.liveFilter(placement)).sort({ sort: 1, createdAt: -1 }).limit(10).select("title image link").lean();
 });
 
 // ───────── Exchange (diamonds → coins) ─────────

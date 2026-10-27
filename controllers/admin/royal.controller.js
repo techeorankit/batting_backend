@@ -134,15 +134,35 @@ exports.banner = crud({
   Model: Banner,
   name: "Banner",
   auditTarget: "Banner",
-  fields: { placement: str, title: str, link: str, isActive: (v) => bool(v, true), sort: (v) => num(v, 0) },
+  fields: {
+    placements: (v) => [...new Set(strList(v).filter((p) => Banner.BANNER_PLACEMENTS.includes(p)))],
+    title: str,
+    link: str,
+    isActive: (v) => bool(v, true),
+    startAt: (v) => (String(v).trim() ? new Date(v) : new Date()),
+    endAt: (v) => (String(v).trim() ? new Date(v) : null), //empty = no expiry
+    sort: (v) => num(v, 0),
+  },
   files: ["image"],
-  listFilter: (q) => (Banner.BANNER_PLACEMENTS.includes(q.placement) ? { placement: q.placement } : {}),
-  sort: { placement: 1, sort: 1, createdAt: -1 },
+  listFilter: (q) => (Banner.BANNER_PLACEMENTS.includes(q.placement) ? { placements: q.placement } : {}),
+  sort: { sort: 1, createdAt: -1 },
 });
-//a banner needs a picture, and a link (optional) must be a web address
+//a banner needs a picture and a place in the app; the link (optional) must be a web address; the end comes after the start
+const bannerProblem = (req, needImage) => {
+  const b = req.body || {};
+  const link = String(b.link || "").trim();
+  const when = (v) => (v === undefined || !String(v).trim() ? null : new Date(v));
+  const start = when(b.startAt);
+  const end = when(b.endAt);
+  if (needImage && !fileOf(req, "image")) return "Choose the banner picture.";
+  if (b.placements !== undefined && !strList(b.placements).some((p) => Banner.BANNER_PLACEMENTS.includes(p))) return "Choose where the banner shows: Party, Message or both.";
+  if (link && !/^https:\/\//i.test(link)) return "The link must start with https://";
+  if ((start && Number.isNaN(start.getTime())) || (end && Number.isNaN(end.getTime()))) return "Invalid date.";
+  if (end && end <= (start || new Date())) return "The end date must be after the start date.";
+  return null;
+};
 const checkBanner = (handler, { needImage }) => (req, res, next) => {
-  const link = String(req.body?.link || "").trim();
-  const problem = needImage && !fileOf(req, "image") ? "Choose the banner picture." : link && !/^https:\/\//i.test(link) ? "The link must start with https://" : null;
+  const problem = bannerProblem(req, needImage);
   if (problem) {
     removeUploads(req);
     return fail(res, problem);

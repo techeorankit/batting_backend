@@ -68,3 +68,36 @@ test("admin create, list order, inactive hidden from the app, delete removes the
   assert.equal(fs.existsSync(pic), false);
   await call(admin.banner.remove, { query: { id: String(first.data._id) } });
 });
+
+test("placements and dates: Party / Message / both, scheduled and expired banners stay out of the app", async () => {
+  await Banner.deleteMany({});
+  const day = 24 * 3600 * 1000;
+  const iso = (ms) => new Date(Date.now() + ms).toISOString();
+  const make = (body) => call(admin.banner.create, { files: { image: [{ path: tmpUpload() }] }, body });
+
+  assert.match((await make({ title: "Nowhere", placements: "nope" })).message, /Party, Message or both/);
+  assert.match((await make({ title: "Backwards", startAt: iso(2 * day), endAt: iso(day) })).message, /after the start/);
+
+  await make({ title: "Both", placements: "party,message", sort: "1" });
+  await make({ title: "Message only", placements: "message", sort: "2", endAt: iso(day) });
+  await make({ title: "Tomorrow", placements: "party", startAt: iso(day) });
+  const expired = await make({ title: "Old", placements: "party", startAt: iso(-3 * day), endAt: iso(2 * day) });
+  await Banner.updateOne({ _id: expired.data._id }, { $set: { endAt: new Date(Date.now() - day) } });
+
+  const titles = async (placement) => (await call(client.banners, { query: { placement } })).data.map((b) => b.title);
+  assert.deepEqual(await titles("party"), ["Both"]);
+  assert.deepEqual(await titles("message"), ["Both", "Message only"]);
+
+  //no expiry: an empty end date clears it
+  const upd = await call(admin.banner.update, { query: { id: String(expired.data._id) }, body: { endAt: "" } });
+  assert.equal(upd.data.endAt, null);
+  assert.deepEqual(await titles("party"), ["Old", "Both"]); //order 0 before 1
+});
+
+test("a banner saved with the old single placement moves to placements, without expiry", async () => {
+  await Banner.collection.insertOne({ placement: "party", title: "Legacy", image: "storage/x.jpg", isActive: true, sort: 9, createdAt: new Date(), updatedAt: new Date() });
+  await require("../util/royalDefaults")();
+  const legacy = await Banner.collection.findOne({ title: "Legacy" });
+  assert.deepEqual([legacy.placements, legacy.endAt, legacy.placement], [["party"], null, undefined]);
+  assert.ok(legacy.startAt);
+});
