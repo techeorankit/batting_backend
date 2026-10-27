@@ -76,6 +76,21 @@ route.get("/bd/agencyApplications", checkPermission(MODULES.BD), access, C.listA
 route.patch("/bd/agencyDecide", checkPermission(MODULES.BD), access, C.decideAgencyApplication);
 
 //Families
+//Guild (agency) pages: information, members, anchor operation record, daily reward record
+const G = require("../../controllers/admin/guild.controller");
+const guild = [checkPermission(MODULES.FAMILY), access];
+route.get("/guild/list", ...guild, G.guilds);
+route.post("/guild/create", ...guild, art, G.createGuild);
+route.patch("/guild/revise", ...guild, art, G.reviseGuild);
+route.delete("/guild/delete", ...guild, G.deleteGuild);
+route.get("/guild/members", ...guild, G.members);
+route.post("/guild/member/add", ...guild, G.addMember);
+route.patch("/guild/member/role", ...guild, G.setRole);
+route.delete("/guild/member/remove", ...guild, G.removeMember);
+route.get("/guild/operations", ...guild, G.operations);
+route.get("/guild/dailyRewards", ...guild, G.dailyRewards);
+route.get("/guild/dailyRewardDetail", ...guild, G.dailyRewardDetail);
+
 route.get("/family/list", checkPermission(MODULES.FAMILY), access, C.listFamilies);
 route.patch("/family/disband", checkPermission(MODULES.FAMILY), access, C.disbandFamily);
 

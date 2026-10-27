@@ -9,6 +9,7 @@ const coin = require("./coin.service");
 const { HISTORY_TYPE } = require("../types/constant");
 
 const { notify } = require("./push.service");
+const { guildLog } = require("./guildLog");
 
 class FamilyError extends Error {}
 const nameOf = async (userId) => (await User.findById(userId).select("name").lean())?.name || "Someone";
@@ -54,6 +55,7 @@ const create = async ({ userId, name, announcement, image, requestId }) => {
     throw new FamilyError("Leave your current agency first.");
   }
   await User.updateOne({ _id: userId }, { $set: { familyId: family._id } });
+  guildLog({ family, users: userId, type: "create", operator: userId });
   return family;
 };
 
@@ -138,6 +140,7 @@ const decide = async ({ userId, applicationId, accept }) => {
     User.updateOne({ _id: app.userId }, { $set: { familyId: app.familyId } }),
   ]);
   notify(app.userId, { title: "🎉 Welcome to the agency!", body: `You joined ${fam.name}.`, type: "FAMILY", extra: { familyId: String(app.familyId) } });
+  guildLog({ family: fam, users: app.userId, type: "join", operator: userId, detail: "application accepted" });
   return { accepted: true };
 };
 
@@ -161,9 +164,11 @@ const leave = async ({ userId }) => {
       User.updateMany({ _id: { $in: memberIds } }, { $set: { familyId: null } }),
       FamilyApplication.updateMany({ familyId: me.familyId, status: "pending" }, { $set: { status: "rejected" } }),
     ]);
+    guildLog({ family: await Family.findById(me.familyId).lean(), users: memberIds, type: "disband", operator: userId, detail: "owner left" });
     return { disbanded: true };
   }
   await removeMember(me.familyId, userId);
+  guildLog({ family: await Family.findById(me.familyId).lean(), users: userId, type: "leave", operator: userId });
   return { disbanded: false };
 };
 
@@ -174,6 +179,7 @@ const kick = async ({ userId, memberUserId }) => {
   if (!target) throw new FamilyError("Member not found.");
   if (target.role === "owner" || (me.role === "admin" && target.role === "admin")) throw new FamilyError("You cannot remove this member.");
   await removeMember(me.familyId, memberUserId);
+  guildLog({ family: await Family.findById(me.familyId).lean(), users: memberUserId, type: "kick", operator: userId });
 };
 
 const setAdmin = async ({ userId, memberUserId, isAdmin }) => {
@@ -181,6 +187,7 @@ const setAdmin = async ({ userId, memberUserId, isAdmin }) => {
   if (!me || me.role !== "owner") throw new FamilyError("Only the owner can manage admins.");
   const res = await FamilyMember.updateOne({ familyId: me.familyId, userId: memberUserId, role: { $ne: "owner" } }, { $set: { role: isAdmin ? "admin" : "member" } });
   if (res.matchedCount === 0) throw new FamilyError("Member not found.");
+  guildLog({ family: await Family.findById(me.familyId).lean(), users: memberUserId, type: "role", operator: userId, detail: isAdmin ? "member → admin" : "admin → member" });
 };
 
 const update = async ({ userId, name, announcement, image }) => {
@@ -235,6 +242,9 @@ const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "
     Family.updateOne({ _id: family._id }, { $set: { memberCount: inFamily.length } }),
     User.updateMany({ _id: { $in: inFamily } }, { $set: { familyId: family._id } }),
   ]);
+  guildLog({ family, users: ownerId, type: "create", operator: bdUserId, detail: "opened by BD" });
+  const joinedMembers = inFamily.filter((id) => String(id) !== String(ownerId));
+  if (joinedMembers.length) guildLog({ family, users: joinedMembers, type: "add", operator: bdUserId, detail: "added by BD" });
   const inSet = new Set(inFamily.map(String));
   return { family, skipped: memberIds.filter((id) => !inSet.has(String(id)) && String(id) !== String(ownerId)) };
 };

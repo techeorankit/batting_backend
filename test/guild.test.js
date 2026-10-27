@@ -1,0 +1,133 @@
+//Admin Guild pages: guild information, members, anchor operation record and the daily reward report.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+
+global.settingJSON = {};
+
+const url = process.env.TEST_MONGO_URL_GUILD || "mongodb://127.0.0.1:27017/dreamlive_guild_test";
+if (!/test/i.test(url)) throw new Error("Refusing to run: test database URL must contain 'test'");
+
+const User = require("../models/user.model");
+const Family = require("../models/family.model");
+const FamilyMember = require("../models/familyMember.model");
+const GuildLog = require("../models/guildLog.model");
+const History = require("../models/history.model");
+const svc = require("../util/guildAdmin.service");
+const { HISTORY_TYPE } = require("../types/constant");
+
+let n = 0;
+const user = (name, extra = {}) => User.create({ name, uniqueId: String(40000000 + ++n), firebaseUid: `${name}-${n}`, ...extra });
+const actor = { type: "admin", id: new mongoose.Types.ObjectId(), email: "admin@test" };
+const settle = () => new Promise((r) => setTimeout(r, 50)); //app-side logs are written without waiting
+
+test.before(async () => {
+  await mongoose.connect(url, { serverSelectionTimeoutMS: 5000 });
+  await mongoose.connection.dropDatabase();
+  await Promise.all([User.init(), Family.init(), FamilyMember.init(), GuildLog.init(), History.init()]);
+});
+
+test.after(async () => {
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+
+test("guild information: create, search, revise, delete (disband) with operation records", async () => {
+  const owner = await user("Boss");
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Stone agency", maxMembers: 5 });
+  await assert.rejects(svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Again" }), /already in a guild/);
+  await assert.rejects(svc.createGuild({ actor, ownerDream: "nope", name: "X" }), /No user/);
+
+  const found = await svc.guilds({ ownerDream: owner.uniqueId });
+  assert.deepEqual([found.total, found.rows[0].name, found.rows[0].ownerDream, found.rows[0].level], [1, "Stone agency", owner.uniqueId, 0]);
+  assert.equal((await svc.guilds({ guildId: g.familyId })).total, 1);
+  assert.equal((await svc.guilds({ name: "stone" })).total, 1);
+
+  await svc.reviseGuild({ id: g._id, name: "Stone 2", maxMembers: 10 });
+  await assert.rejects(svc.reviseGuild({ id: g._id, maxMembers: 0 }), /Max members/);
+
+  const m = await user("Member");
+  await svc.addMember({ actor, guild: g.familyId, dreamId: m.uniqueId });
+  const del = await svc.disbandGuild({ actor, id: g._id });
+  assert.equal(del.members, 2);
+  assert.equal((await User.findById(m._id).lean()).familyId, null);
+  assert.equal((await svc.guilds({ guildId: g.familyId })).total, 0);
+  const types = (await GuildLog.find({ familyId: g._id }).lean()).map((l) => l.type).sort();
+  assert.deepEqual(types, ["add", "create", "disband", "disband"]);
+});
+
+test("guild members: add, full guild, roles and owner transfer, remove, filters and income summary", async () => {
+  const owner = await user("Owner");
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "U Love H", maxMembers: 3 });
+  const a = await user("Anchor A", { identity: "dev-a" });
+  const b = await user("Anchor B");
+  const c = await user("Anchor C");
+  await svc.addMember({ actor, guild: g.familyId, dreamId: a.uniqueId });
+  await svc.addMember({ actor, guild: g.familyId, dreamId: b.uniqueId, role: "admin" });
+  await assert.rejects(svc.addMember({ actor, guild: g.familyId, dreamId: c.uniqueId }), /full/);
+  await assert.rejects(svc.addMember({ actor, guild: g.familyId, dreamId: a.uniqueId }), /already in a guild/);
+
+  //income: gifts the anchors received
+  await History.create({ uniqueId: "g1", type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: c._id, receiverUserId: a._id, userCoin: 500 });
+  await History.create({ uniqueId: "g2", type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: c._id, receiverUserId: b._id, userCoin: 200 });
+  const list = await svc.members({ guild: g.familyId });
+  assert.equal(list.total, 3);
+  assert.equal(list.summary.totalIncome, 700);
+  assert.equal(list.summary.newMembers, 2);
+  assert.equal(list.rows.find((r) => r.user.dreamId === a.uniqueId).income, 500);
+  assert.equal((await svc.members({ deviceId: "dev-a" })).rows[0].user.dreamId, a.uniqueId);
+  assert.equal((await svc.members({ ownerDream: owner.uniqueId })).total, 3);
+  assert.equal((await svc.members({ memberDream: b.uniqueId })).rows[0].role, "admin");
+
+  //owner transfer: A becomes owner, the old owner admin
+  const rowA = list.rows.find((r) => r.user.dreamId === a.uniqueId);
+  const rowOwner = list.rows.find((r) => r.role === "owner");
+  await assert.rejects(svc.setRole({ actor, id: rowOwner._id, role: "member" }), /another member as owner/);
+  await svc.setRole({ actor, id: rowA._id, role: "owner" });
+  assert.equal(String((await Family.findById(g._id).lean()).ownerId), String(a._id));
+  assert.equal((await FamilyMember.findOne({ userId: owner._id }).lean()).role, "admin");
+  await assert.rejects(svc.removeMember({ actor, id: rowA._id }), /owner cannot be removed/);
+  await svc.removeMember({ actor, id: rowOwner._id });
+  assert.equal((await Family.findById(g._id).lean()).memberCount, 2);
+
+  const ops = await svc.operations({ anchorDream: a.uniqueId });
+  assert.deepEqual(ops.rows.map((r) => r.type), ["transfer", "add"]);
+  assert.equal(ops.rows[0].operatorName, "admin@test");
+  assert.equal((await svc.operations({ type: "remove" })).rows[0].userUniqueId, owner.uniqueId);
+});
+
+test("app actions are recorded too", async () => {
+  const family = require("../util/family.service");
+  const u = await user("App user");
+  const f = await family.create({ userId: u._id, name: "App guild", requestId: "fc1" });
+  await settle();
+  const log = await GuildLog.findOne({ familyId: f._id, type: "create" }).lean();
+  assert.deepEqual([log.operatorType, log.userUniqueId, log.guildName], ["user", u.uniqueId, "App guild"]);
+  await family.leave({ userId: u._id });
+  await settle();
+  assert.ok(await GuildLog.exists({ familyId: f._id, type: "disband" }));
+});
+
+test("daily reward record: gift coins per member and day, totals and details", async () => {
+  const owner = await user("Day owner");
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Daily", maxMembers: 10 });
+  const m = await user("Day member");
+  const outsider = await user("Outsider");
+  await svc.addMember({ actor, guild: g.familyId, dreamId: m.uniqueId });
+  const sender = await user("Sender");
+  const yesterday = new Date(Date.now() - 24 * 3600 * 1000);
+  await History.create([
+    { uniqueId: "d1", type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: sender._id, receiverUserId: m._id, userCoin: 300, giftCount: 1 },
+    { uniqueId: "d2", type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: sender._id, receiverUserId: m._id, userCoin: 100, giftCount: 2 },
+    { uniqueId: "d3", type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: sender._id, receiverUserId: m._id, userCoin: 50, createdAt: yesterday },
+    { uniqueId: "d4", type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: sender._id, receiverUserId: outsider._id, userCoin: 999 },
+  ]);
+  const r = await svc.dailyRewards({ dreamId: m.uniqueId });
+  assert.deepEqual(r.rows.map((x) => x.coins), [400, 50]);
+  assert.deepEqual([r.summary.totalIncome, r.summary.people, r.total], [450, 1, 2]);
+  assert.equal(r.rows[0].guildId, g.familyId);
+  assert.equal(r.rows[0].status, "credited");
+  assert.equal((await svc.dailyRewards({ dreamId: outsider.uniqueId })).total, 0); //not in a guild
+  const detail = await svc.dailyRewardDetail({ userId: m._id, day: r.rows[0].day });
+  assert.deepEqual(detail.map((d) => d.coins).sort((a, b) => a - b), [100, 300]);
+});
