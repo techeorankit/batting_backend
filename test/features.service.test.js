@@ -73,7 +73,10 @@ test("referral: inviter earns once, own code and old accounts are refused", asyn
 });
 
 test("coin seller: transfers come only from the trade account, exact and idempotent", async () => {
-  const normal = await user("Seller", { coin: 500, tradeCoins: 500, displayRoles: ["coin_seller"] });
+  //a Supplier has no Trade Account; a Super supplier sells from it
+  const supplier = await user("Supplier", { tradeCoins: 500, displayRoles: ["coin_seller"] });
+  await assert.rejects(seller.transfer({ userId: supplier._id, targetId: (await user("B0")).uniqueId, amount: 10, source: "trade", requestId: "s0" }), /Only super suppliers/);
+  const normal = await user("Seller", { coin: 500, tradeCoins: 500, displayRoles: ["super_coin_seller"] });
   const superSeller = await user("Super", { coin: 0, tradeCoins: 0, displayRoles: ["super_coin_seller"] });
   const buyer = await user("Buyer");
   const nobody = await user("Nobody", { coin: 100 });
@@ -124,10 +127,10 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
   const agent = await user("Agent");
   const buyer = await user("Buyer2");
   await assert.rejects(seller.register({ actor, uniqueId: "nope", initialStock: 10 }), /No user/);
-  const row = await seller.register({ actor, uniqueId: agent.uniqueId, type: "normal", name: "Dubai Fast Pay", parentAgency: "Royal Falcon", whatsapp: "+971501234567", discountRate: 15, commissionRate: 7, initialStock: 500000 });
+  const row = await seller.register({ actor, uniqueId: agent.uniqueId, type: "super", name: "Dubai Fast Pay", parentAgency: "Royal Falcon", whatsapp: "+971501234567", discountRate: 15, commissionRate: 7, initialStock: 500000 });
   assert.equal(row.tradeCoins, 500000);
   assert.equal(row.name, "Dubai Fast Pay");
-  assert.ok((await User.findById(agent._id).lean()).displayRoles.includes("coin_seller"));
+  assert.ok((await User.findById(agent._id).lean()).displayRoles.includes("super_coin_seller"));
   await assert.rejects(seller.register({ actor, uniqueId: agent.uniqueId }), /already has a seller licence/);
   assert.deepEqual((await seller.info(agent._id)).sources.map((s) => s.key), ["trade"]); //no Balance coins yet
   //an account the admin switches off disappears and cannot be used
@@ -155,9 +158,16 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
 test("coin seller: total of switched-on accounts, admin coin reset, own WhatsApp, role-only seller toggled", async () => {
   const actor = { type: "admin", id: new mongoose.Types.ObjectId(), email: "admin@test" };
   const agent = await user("Mixer");
-  const row = await seller.register({ actor, uniqueId: agent.uniqueId, initialStock: 300, initialBalance: 200 });
+  const row = await seller.register({ actor, uniqueId: agent.uniqueId, type: "super", initialStock: 300, initialBalance: 200 });
   assert.equal((await seller.info(agent._id)).totalCoins, 500);
   assert.equal(row.totalCoins, 500);
+  //as a Supplier the app shows the Balance only
+  await seller.updateLicence({ actor, id: row._id, fields: { type: "normal" } });
+  const asSupplier = await seller.info(agent._id);
+  assert.deepEqual([asSupplier.totalCoins, asSupplier.tradeEnabled, asSupplier.sources.map((x) => x.key)], [200, false, ["balance"]]);
+  assert.equal((await seller.adminList({ search: agent.uniqueId }))[0].totalCoins, 200);
+  await seller.updateLicence({ actor, id: row._id, fields: { type: "super" } });
+  assert.deepEqual((await seller.info(agent._id)).sources.map((x) => x.key), ["balance", "trade"]);
   //Trade Account switched off: only the Balance counts
   await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: false } });
   const info = await seller.info(agent._id);

@@ -20,18 +20,22 @@ const FIELDS = "_id name image uniqueId specialId";
 
 const ACCOUNTS = { balance: { field: "sellerCoins", label: "Balance" }, trade: { field: "tradeCoins", label: "Trade Account" } };
 
-//licence switches; sellers without a licence row (role granted directly) have both accounts
-const enabledOf = (licence) => ({ balance: licence ? licence.balanceEnabled !== false : true, trade: licence ? licence.tradeEnabled !== false : true });
+//which accounts a seller has: a Supplier (normal) only the Balance, a Super supplier also the Trade Account;
+//the admin switches can turn either off. Sellers without a licence row go by their role.
+const enabledOf = (licence, user) => ({
+  balance: licence ? licence.balanceEnabled !== false : true,
+  trade: (licence?.type || roleOf(user)) === "super" && (licence ? licence.tradeEnabled !== false : true),
+});
 
 //what the seller can sell in total: the coins of every account the admin left switched on
-const totalOf = (user, licence) => Object.entries(ACCOUNTS).reduce((sum, [key, a]) => sum + (enabledOf(licence)[key] ? user?.[a.field] || 0 : 0), 0);
+const totalOf = (user, licence) => Object.entries(ACCOUNTS).reduce((sum, [key, a]) => sum + (enabledOf(licence, user)[key] ? user?.[a.field] || 0 : 0), 0);
 
 const roleOf = (user) => (user?.displayRoles || []).includes("super_coin_seller") ? "super" : (user?.displayRoles || []).includes("coin_seller") ? "normal" : null;
 
 const info = async (userId) => {
   const [me, licence] = await Promise.all([
     User.findById(userId).select("_id tradeCoins sellerCoins displayRoles").lean(),
-    CoinSeller.findOne({ userId }).select("name parentAgency whatsapp discountRate commissionRate isActive balanceEnabled tradeEnabled").lean(),
+    CoinSeller.findOne({ userId }).select("name type parentAgency whatsapp discountRate commissionRate isActive balanceEnabled tradeEnabled").lean(),
   ]);
   if (!me) throw new SellerError("User not found.");
   const role = licence && !licence.isActive ? null : roleOf(me);
@@ -50,15 +54,15 @@ const info = async (userId) => {
     whatsapp: licence?.whatsapp || "",
     sellerCoins: me.sellerCoins || 0,
     tradeCoins: me.tradeCoins || 0,
-    balanceEnabled: enabledOf(licence).balance,
-    tradeEnabled: enabledOf(licence).trade,
+    balanceEnabled: enabledOf(licence, me).balance,
+    tradeEnabled: enabledOf(licence, me).trade,
     //Balance + Trade Account together (only the switched-on ones)
     totalCoins: totalOf(me, licence),
     //accounts the app shows: switched on by the admin and holding coins
     sources: Object.entries(ACCOUNTS)
-      .filter(([key, a]) => enabledOf(licence)[key] && (me[a.field] || 0) > 0)
+      .filter(([key, a]) => enabledOf(licence, me)[key] && (me[a.field] || 0) > 0)
       .map(([key, a]) => ({ key, label: a.label, coins: me[a.field] || 0 })),
-    canRecharge: enabledOf(licence).balance,
+    canRecharge: enabledOf(licence, me).balance,
     last24h: { coins: today[0]?.coins || 0, transfers: today[0]?.count || 0 } };
 };
 
@@ -74,9 +78,11 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
   const seller = await User.findById(userId).select("_id name displayRoles isBlock").lean();
   const role = roleOf(seller);
   if (!seller || seller.isBlock || !role) throw new SellerError("Only coin sellers can do this.");
-  const licence = await CoinSeller.findOne({ userId }).select("isActive balanceEnabled tradeEnabled").lean();
+  const licence = await CoinSeller.findOne({ userId }).select("type isActive balanceEnabled tradeEnabled").lean();
   if (licence && !licence.isActive) throw new SellerError("Your seller licence is paused. Contact the admin.");
-  if (!enabledOf(licence)[source]) throw new SellerError(`Your ${ACCOUNTS[source].label} is turned off. Contact the admin.`);
+  if (!enabledOf(licence, seller)[source]) {
+    throw new SellerError(source === "trade" && (licence?.type || role) !== "super" ? "Only super suppliers have a Trade Account." : `Your ${ACCOUNTS[source].label} is turned off. Contact the admin.`);
+  }
   const field = ACCOUNTS[source].field;
 
   const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name").lean();
