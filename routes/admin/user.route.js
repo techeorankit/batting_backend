@@ -21,6 +21,7 @@ route.patch("/editUserProfile", checkPermission(MODULES.USER), checkAccessWithSe
 
 //reset parts of a user's data (coins, diamonds, levels, profile, password)
 route.patch("/resetUserData", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.resetUserData);
+route.patch("/resetAllUsers", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.resetAllUsers);
 
 //get user's profile
 route.get("/fetchUserProfile", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.fetchUserProfile);

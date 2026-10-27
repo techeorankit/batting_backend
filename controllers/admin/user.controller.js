@@ -314,6 +314,17 @@ exports.editUserProfile = adminAction("editUserProfile", async (req) => {
 });
 
 //parts: coins | diamonds | levels | profile | password
+//every real user at once: only the main admin, and only after typing RESET ALL
+exports.resetAllUsers = adminAction("resetAllUsers", async (req) => {
+  const roleSvc = require("../../util/role.service");
+  if (!req.admin) throw new userAdmin.UserAdminError("Only the main admin can reset all users.");
+  const b = req.body || {};
+  if (String(b.confirm || "").trim() !== "RESET ALL") throw new userAdmin.UserAdminError("Type RESET ALL to confirm.");
+  const r = await userAdmin.resetAllUsers({ parts: b.parts, note: b.note });
+  await roleSvc.audit(roleSvc.actorOf(req), "user.resetAll", "User", null, { parts: r.reset, users: r.users, coinsTaken: r.coinsTaken, note: String(b.note || "") }, req.ip);
+  return { __message: `Reset ${r.users.toLocaleString()} users (${r.reset.map((p) => userAdmin.RESET_PARTS[p].label).join(", ")}).`, data: r };
+});
+
 exports.resetUserData = adminAction("resetUserData", async (req) => {
   const roleSvc = require("../../util/role.service");
   const b = req.body || {};

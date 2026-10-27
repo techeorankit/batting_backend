@@ -1,7 +1,9 @@
 //Admin tools for one user: edit the profile (name, gender, bio, country …) and reset parts of the user's data.
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 
 const User = require("../models/user.model");
+const VoiceRoom = require("../models/voiceRoom.model");
 const History = require("../models/history.model");
 const generateHistoryUniqueId = require("./generateHistoryUniqueId");
 const { HISTORY_TYPE } = require("../types/constant");
@@ -85,4 +87,43 @@ const resetUserData = async ({ userId, parts = [], note = "" }) => {
   return { reset: chosen, coinsTaken: taken, user: await User.findById(userId).select(PROFILE_FIELDS).lean() };
 };
 
-module.exports = { UserAdminError, RESET_PARTS, countryOf, editUser, resetUserData };
+/**
+ * Resets the chosen parts (all by default) of every real user (the demo rooms' cast is left alone). Each user is
+ * updated on its own so the coins taken are exact; they are logged in each user's coin history.
+ */
+const resetAllUsers = async ({ parts = Object.keys(RESET_PARTS), note = "" } = {}) => {
+  const chosen = [...new Set((Array.isArray(parts) ? parts : [parts]).filter((p) => RESET_PARTS[p]))];
+  if (!chosen.length) throw new UserAdminError("Choose what to reset.");
+  const base = Object.assign({}, ...chosen.map((p) => RESET_PARTS[p].set));
+  const reason = (clean(note, 200) || "Data reset for all users by admin").slice(0, 200);
+  const date = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
+  const demo = (await VoiceRoom.find({ isDemo: true }).select("+demoCast").lean()).flatMap((r) => (r.demoCast || []).map((c) => c.userId)).filter(Boolean);
+  const ids = await User.find({ _id: { $nin: demo } }).distinct("_id");
+  let users = 0;
+  let coinsTaken = 0;
+  //a few users at a time, each with its own write
+  for (let i = 0; i < ids.length; i += 25) {
+    const logs = [];
+    await Promise.all(
+      ids.slice(i, i + 25).map(async (id) => {
+        const set = { ...base };
+        if (chosen.includes("profile")) {
+          const u = await User.findById(id).select("uniqueId").lean();
+          set.name = `Dream${u?.uniqueId || ""}`.slice(0, 30);
+        }
+        const before = await User.findOneAndUpdate({ _id: id }, { $set: set }, { new: false, projection: { coin: 1 } }).lean();
+        if (!before) return;
+        users++;
+        const taken = chosen.includes("coins") ? before.coin || 0 : 0;
+        if (taken > 0) {
+          coinsTaken += taken;
+          logs.push({ uniqueId: `HIS-R${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`, type: HISTORY_TYPE.ADMIN_DEDUCT_COIN, userId: id, userCoin: taken, reason, date });
+        }
+      }),
+    );
+    if (logs.length) await History.insertMany(logs, { ordered: false });
+  }
+  return { reset: chosen, users, coinsTaken };
+};
+
+module.exports = { UserAdminError, RESET_PARTS, countryOf, editUser, resetUserData, resetAllUsers };
