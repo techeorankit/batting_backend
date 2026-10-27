@@ -203,7 +203,7 @@ const createGuild = async ({ actor, ownerDream, name, announcement, image, maxMe
     throw error;
   }
   await User.updateOne({ _id: owner._id }, { $set: { familyId: family._id } });
-  await guildLog({ family, users: owner._id, type: "create", operator: actor, detail: "created in the admin panel" });
+  await guildLog({ family, agency, users: owner._id, type: "create", operator: actor, detail: `guild and agency ${agency.agencyCode} created, as owner · Guild information` });
   return { ...family.toObject(), agencyCode: agency.agencyCode };
 };
 
@@ -235,21 +235,57 @@ const applyAgencyFields = (agency, f) => {
 };
 
 /** Enable / disable (block) an agency, as on the Agency page. */
-const setBlock = async ({ id, isBlock }) => {
+const setBlock = async ({ actor, id, isBlock, from = "Guild information" }) => {
   const agency = await Agency.findById(mongoose.Types.ObjectId.isValid(id) ? id : null);
   if (!agency) throw new GuildError("Agency not found.");
+  const before = Boolean(agency.isBlock);
   agency.isBlock = isBlock === undefined ? !agency.isBlock : isBlock === true || isBlock === "true";
   await agency.save();
+  if (before !== agency.isBlock) {
+    const family = await familyOf(agency._id);
+    await guildLog({ family: family?.toObject() || null, agency, type: agency.isBlock ? "disable" : "enable", operator: actor, detail: `${agency.isBlock ? "disabled (blocked)" : "enabled"} · ${from}` });
+  }
   return { _id: agency._id, name: agency.name, isBlock: agency.isBlock };
 };
 
+//what an edit changed, for the operation record: "name: A → B · commission %: 10 → 15 · photo changed"
+const EDIT_LABELS = { name: "name", image: "photo", announcement: "announcement", maxMembers: "max members", commission: "commission %", countryCode: "country code", mobileNumber: "mobile", whatsapp: "WhatsApp", country: "country", description: "description" };
+const snapshot = (agency, family) => ({
+  name: agency?.name ?? family?.name ?? "",
+  image: family?.image || agency?.image || "",
+  announcement: family?.announcement ?? "",
+  maxMembers: family?.maxMembers ?? "",
+  commission: agency?.commission ?? "",
+  countryCode: agency?.countryCode ?? "",
+  mobileNumber: agency?.mobileNumber ?? "",
+  whatsapp: agency?.whatsapp ?? "",
+  country: agency?.country ?? "",
+  description: agency?.description ?? "",
+});
+const shown = (v) => (String(v ?? "") === "" || String(v) === "0" ? "—" : String(v).slice(0, 40));
+const describeChanges = (a, b) =>
+  Object.keys(EDIT_LABELS)
+    .filter((k) => String(a[k] ?? "") !== String(b[k] ?? ""))
+    .map((k) => (k === "image" ? "photo changed" : `${EDIT_LABELS[k]}: ${shown(a[k])} → ${shown(b[k])}`))
+    .join(" · ");
+
+/** Agency page edits are recorded too: before = agencySnapshot(agency) taken before the change. */
+const agencySnapshot = (agency) => snapshot(agency, null);
+const recordAgencyEdit = async ({ actor, before, agency, from = "Agency page" }) => {
+  const changes = describeChanges(before, agencySnapshot(agency));
+  if (!changes) return;
+  const family = await familyOf(agency._id);
+  await guildLog({ family: family?.toObject() || null, agency, type: "edit", operator: actor, detail: `${changes} · ${from}` });
+};
+
 /** Revise name / photo (announcement and max members still accepted). An agency row updates its guild too. */
-const reviseGuild = async ({ id, kind, name, announcement, image, maxMembers, agencyFields = {} }) => {
+const reviseGuild = async ({ actor, id, kind, name, announcement, image, maxMembers, agencyFields = {} }) => {
   const oid = mongoose.Types.ObjectId.isValid(id) ? id : null;
   const agency = kind === "agency" ? await Agency.findById(oid) : null;
   if (kind === "agency" && !agency) throw new GuildError("Agency not found.");
   const family = agency ? await familyOf(agency._id) : await Family.findOne({ _id: oid, isDisbanded: false });
   if (!agency && !family) throw new GuildError("Guild not found.");
+  const before = snapshot(agency, family);
   if (name !== undefined) {
     const title = clean(name, 30);
     if (title.length < 2) throw new GuildError("Guild name must have at least 2 characters.");
@@ -273,6 +309,8 @@ const reviseGuild = async ({ id, kind, name, announcement, image, maxMembers, ag
     applyAgencyFields(agency, agencyFields);
     await agency.save();
   }
+  const changes = describeChanges(before, snapshot(agency, family));
+  if (changes) await guildLog({ family: family?.toObject() || null, agency, type: "edit", operator: actor, detail: `${changes} · Guild information` });
   const row = agency || family;
   return { _id: row._id, name: row.name, familyId: family?.familyId || agency?.agencyCode };
 };
@@ -288,20 +326,21 @@ const disbandGuild = async ({ actor, id }) => {
     User.updateMany({ _id: { $in: memberIds } }, { $set: { familyId: null } }),
     FamilyApplication.updateMany({ familyId: family._id, status: "pending" }, { $set: { status: "rejected" } }),
   ]);
-  await guildLog({ family, users: memberIds, type: "disband", operator: actor, detail: "deleted in the admin panel" });
+  await guildLog({ family, users: memberIds, type: "disband", operator: actor, detail: "guild closed, member left · admin panel" });
   return { _id: family._id, members: memberIds.length };
 };
 
 /** Delete an agency: its guild page is disbanded, its hosts leave it, the agency is removed. */
-const removeAgency = async ({ actor, id }) => {
+const removeAgency = async ({ actor, id, from = "Guild information" }) => {
   const agency = await Agency.findById(mongoose.Types.ObjectId.isValid(id) ? id : null).lean();
   if (!agency) throw new GuildError("Agency not found.");
   let members = 0;
   for (const f of await Family.find({ agencyId: agency._id, isDisbanded: false }).select("_id").lean()) {
     members += (await disbandGuild({ actor, id: f._id })).members;
   }
-  await Host.updateMany({ agencyId: agency._id }, { $set: { agencyId: null } });
+  const hosts = await Host.updateMany({ agencyId: agency._id }, { $set: { agencyId: null } });
   await Agency.deleteOne({ _id: agency._id });
+  await guildLog({ agency, users: agency.ownerUserId, type: "delete", operator: actor, detail: `agency deleted · ${members} member(s) left the guild · ${hosts.modifiedCount || 0} host(s) released · ${from}` });
   return { _id: agency._id, name: agency.name, members };
 };
 
@@ -382,7 +421,7 @@ const openGuildFor = async ({ actor, agency, ownerId }) => {
     throw new GuildError("The agency owner is already in another guild.");
   }
   await User.updateOne({ _id: ownerId }, { $set: { familyId: family._id } });
-  await guildLog({ family, users: ownerId, type: "create", operator: actor, detail: "guild page opened for the agency" });
+  await guildLog({ family, users: ownerId, type: "create", operator: actor, detail: `guild page opened, as owner of agency ${agency.agencyCode || agency.name} · Guild members` });
   return family.toObject();
 };
 
@@ -439,7 +478,7 @@ const addMember = async ({ actor, guild, id, kind, dreamId, role = "member" }) =
     FamilyApplication.updateMany({ userId: user._id, status: "pending" }, { $set: { status: "rejected" } }),
   ]);
   if (family.agencyId) await Agency.updateOne({ _id: family.agencyId }, { $addToSet: { memberUserIds: user._id } });
-  await guildLog({ family, users: user._id, type: "add", operator: actor, detail: `added as ${r}` });
+  await guildLog({ family, users: user._id, type: "add", operator: actor, detail: `added as ${r === "admin" ? "guild admin" : "guild member"}${agency ? ` to agency ${agency.agencyCode || agency.name}` : ""} · Guild members` });
   return { guildId: family.familyId, dreamId: idOf(user), role: r, agency: agency?.name || family.name };
 };
 
@@ -461,10 +500,10 @@ const setRole = async ({ actor, id, role }) => {
       await Agency.updateOne({ _id: family.agencyId }, { $set: { ownerUserId: m.userId }, $pull: { memberUserIds: m.userId } });
       await Agency.updateOne({ _id: family.agencyId }, { $addToSet: { memberUserIds: family.ownerId } });
     }
-    await guildLog({ family, users: m.userId, type: "transfer", operator: actor, detail: "made owner" });
+    await guildLog({ family, users: m.userId, type: "transfer", operator: actor, detail: "made guild owner (old owner → admin) · Guild members" });
   } else {
     await FamilyMember.updateOne({ _id: m._id }, { $set: { role } });
-    await guildLog({ family, users: m.userId, type: "role", operator: actor, detail: `${m.role} → ${role}` });
+    await guildLog({ family, users: m.userId, type: "role", operator: actor, detail: `${m.role} → ${role} · Guild members` });
   }
   return { role };
 };
@@ -478,7 +517,7 @@ const removeMember = async ({ actor, id }) => {
   if (removed.deletedCount === 1) {
     await Promise.all([Family.updateOne({ _id: m.familyId }, { $inc: { memberCount: -1 } }), User.updateOne({ _id: m.userId }, { $set: { familyId: null } })]);
     if (family?.agencyId) await Agency.updateOne({ _id: family.agencyId }, { $pull: { memberUserIds: m.userId } });
-    if (family) await guildLog({ family, users: m.userId, type: "remove", operator: actor, detail: "removed in the admin panel" });
+    if (family) await guildLog({ family, users: m.userId, type: "remove", operator: actor, detail: `removed (was ${m.role}) · Guild members` });
   }
   return { removed: removed.deletedCount === 1 };
 };
@@ -493,6 +532,11 @@ const operations = async (q = {}) => {
     filter.$or = [{ userUniqueId: clean(q.anchorDream, 20) }, ...(u ? [{ userId: u._id }] : [])];
   }
   if (GuildLog.GUILD_LOG_TYPES.includes(q.type)) filter.type = q.type;
+  const g = clean(q.guild, 30);
+  if (g) filter.$and = [{ $or: [{ guildCode: g }, { agencyCode: g.toUpperCase() }, { guildName: { $regex: escape(g), $options: "i" } }] }];
+  if (["user", "admin", "subadmin", "system"].includes(q.operatorType)) filter.operatorType = q.operatorType;
+  const period = range(q.from, q.to);
+  if (period) filter.createdAt = period;
   const [rows, total] = await Promise.all([GuildLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(), GuildLog.countDocuments(filter)]);
   return { total, types: GuildLog.GUILD_LOG_TYPES, rows };
 };
@@ -555,4 +599,4 @@ const dailyRewardDetail = async ({ userId, day }) => {
   return rows.map((h) => ({ _id: h._id, sender: h.userId ? { name: h.userId.name, dreamId: idOf(h.userId) } : null, giftImage: h.giftImage, giftCount: h.giftCount, coins: h.userCoin, createdAt: h.createdAt }));
 };
 
-module.exports = { GuildError, levelOf, guilds, createGuild, reviseGuild, disbandGuild, removeAgency, removeGuild, setBlock, members, addMember, setRole, removeMember, operations, dailyRewards, dailyRewardDetail };
+module.exports = { GuildError, levelOf, guilds, createGuild, reviseGuild, disbandGuild, removeAgency, removeGuild, setBlock, agencySnapshot, recordAgencyEdit, members, addMember, setRole, removeMember, operations, dailyRewards, dailyRewardDetail };

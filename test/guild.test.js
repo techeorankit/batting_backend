@@ -53,7 +53,7 @@ test("guild information: create, search, revise, delete (disband) with operation
   assert.equal((await User.findById(m._id).lean()).familyId, null);
   assert.equal((await svc.guilds({ guildId: g.familyId })).total, 0);
   const types = (await GuildLog.find({ familyId: g._id }).lean()).map((l) => l.type).sort();
-  assert.deepEqual(types, ["add", "create", "disband", "disband"]);
+  assert.deepEqual(types, ["add", "create", "disband", "disband", "edit"]);
 });
 
 test("guild members: add, full guild, roles and owner transfer, remove, filters and income summary", async () => {
@@ -252,4 +252,45 @@ test("guild picker search: name, guild id, agency code or owner id", async () =>
     assert.ok((await svc.guilds({ q: term, limit: 50 })).rows.some((r) => r.familyId === g.familyId), term);
   }
   assert.equal((await svc.guilds({ q: "no-such-thing" })).total, 0);
+});
+
+test("anchor operation record: edits (before → after), enable/disable and agency delete from both guild pages", async () => {
+  const Agency = require("../models/agency.model");
+  const owner = await user("Record Boss");
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Record Agency" });
+  const agency = await Agency.findOne({ ownerUserId: owner._id }).lean();
+
+  await svc.reviseGuild({ actor, id: agency._id, kind: "agency", name: "Record Two", image: "storage/x.png", agencyFields: { commission: "12" } });
+  await svc.reviseGuild({ actor, id: agency._id, kind: "agency", name: "Record Two" }); //no change, no record
+  await svc.setBlock({ actor, id: agency._id });
+  await svc.setBlock({ actor, id: agency._id, isBlock: true }); //already disabled, no record
+  await svc.setBlock({ actor, id: agency._id });
+
+  const byGuild = await svc.operations({ guild: g.familyId, limit: 50 });
+  const types = byGuild.rows.map((r) => r.type);
+  assert.deepEqual(types, ["enable", "disable", "edit", "create"]);
+  const edit = byGuild.rows.find((r) => r.type === "edit");
+  assert.match(edit.detail, /name: Record Agency → Record Two/);
+  assert.match(edit.detail, /photo changed/);
+  assert.match(edit.detail, /commission %: 10 → 12/);
+  assert.equal(edit.agencyCode, agency.agencyCode);
+  assert.equal(edit.operatorName, "admin@test");
+  assert.equal((await svc.operations({ guild: agency.agencyCode.toLowerCase() })).total, 4);
+  assert.equal((await svc.operations({ type: "disable", guild: g.familyId })).total, 1);
+  assert.equal((await svc.operations({ operatorType: "user", guild: g.familyId })).total, 0);
+
+  //an agency without guild page is recorded too
+  const bare = await Agency.create({ agencyCode: "AG444444", name: "Bare Record" });
+  await svc.setBlock({ actor, id: bare._id, from: "Agency page" });
+  await svc.removeGuild({ actor, id: bare._id, kind: "agency" });
+  const bareRows = (await svc.operations({ guild: "AG444444" })).rows;
+  assert.deepEqual(bareRows.map((r) => r.type), ["delete", "disable"]);
+  assert.match(bareRows[1].detail, /Agency page/);
+  assert.equal(bareRows[0].familyId, null);
+
+  //deleting the agency with its guild: members leave, and the agency deletion itself is recorded
+  await svc.removeGuild({ actor, id: agency._id, kind: "agency" });
+  const last = (await svc.operations({ guild: agency.agencyCode })).rows;
+  assert.deepEqual(last.slice(0, 2).map((r) => r.type), ["delete", "disband"]);
+  assert.match(last[0].detail, /1 member\(s\) left/);
 });

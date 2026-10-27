@@ -3,6 +3,8 @@ const Admin = require("../../models/admin.model");
 const SubAdmin = require("../../models/subAdmin.model");
 const User = require("../../models/user.model");
 const Family = require("../../models/family.model");
+const guildSvc = require("../../util/guildAdmin.service");
+const { actorOf } = require("../../util/role.service");
 
 //generateAgencyCode
 const generateAgencyCode = require("../../util/generateAgencyCode");
@@ -108,6 +110,7 @@ exports.updateAgency = async (req, res) => {
       }
     }
 
+    const before = guildSvc.agencySnapshot(agency);
     agency.name = name || agency.name;
     agency.email = email?.trim() || agency.email;
     agency.password = password ? cryptr?.encrypt(password) : agency.password;
@@ -150,6 +153,7 @@ exports.updateAgency = async (req, res) => {
     const familySet = { name: String(agency.name || "").trim().slice(0, 30) || "Agency" };
     if (req.file) familySet.image = agency.image;
     await Family.updateMany({ agencyId: agency._id, isDisbanded: false }, { $set: familySet });
+    await guildSvc.recordAgencyEdit({ actor: actorOf(req), before, agency });
 
     agency.password = cryptr.decrypt(agency.password);
 
@@ -179,8 +183,9 @@ exports.toggleAgencyBlockStatus = async (req, res, next) => {
       return res.status(200).json({ status: false, message: "Agency not found." });
     }
 
-    agency.isBlock = !agency.isBlock;
-    await agency.save();
+    //recorded in the Anchor operation record
+    const r = await guildSvc.setBlock({ actor: actorOf(req), id: agency._id, from: "Agency page" });
+    agency.isBlock = r.isBlock;
 
     return res.status(200).json({
       status: true,
@@ -336,7 +341,7 @@ exports.deleteAgency = async (req, res) => {
     }
 
     //its guild page in the app closes with it and its hosts leave it
-    await require("../../util/guildAdmin.service").removeAgency({ actor: require("../../util/role.service").actorOf(req), id: agency._id });
+    await guildSvc.removeAgency({ actor: actorOf(req), id: agency._id, from: "Agency page" });
 
     return res.status(200).json({
       status: true,
