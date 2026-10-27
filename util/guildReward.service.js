@@ -22,7 +22,8 @@ class GuildRewardError extends Error {}
 const DAY = 24 * 3600 * 1000;
 const IST = 5.5 * 3600 * 1000;
 const { GUILD_REWARD_TYPES } = GuildRewardTask;
-const ITEM_TYPES = ["frame", "entry"];
+const ITEM_TYPES = ["frame", "entry", "vehicle", "bubble", "headwear", "special_id"];
+const ITEM_LABEL = { frame: "frame", entry: "entry effect", vehicle: "vehicle", bubble: "chat bubble", headwear: "headwear", special_id: "special ID" };
 const MAX_LEVEL = 5;
 
 const clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
@@ -107,9 +108,15 @@ const resolveRewards = async (tasks) => {
   };
 };
 
+/** gives a Mall item for some days (extends one the user has); a special ID someone else holds is skipped */
 const grantItem = async (userId, itemId, days) => {
   const item = await StoreItem.findById(itemId).select("_id name category").lean();
   if (!item) return null;
+  if (item.category === "special_id") {
+    const holder = await Inventory.exists({ itemId: item._id, expiresAt: { $gt: new Date() }, userId: { $ne: userId } });
+    const used = await User.exists({ _id: { $ne: userId }, $or: [{ uniqueId: item.name }, { specialId: item.name }] });
+    if (holder || used) return { ...item, skipped: "special ID already taken" };
+  }
   const existing = await Inventory.findOne({ userId, itemId: item._id }).select("expiresAt").lean();
   const now = Date.now();
   const base = existing && existing.expiresAt.getTime() > now ? existing.expiresAt.getTime() : now;
@@ -136,6 +143,63 @@ const grantMedal = async (userId, medalId, days) => {
   }
   await UserMedal.updateOne({ userId, medalId: medal._id }, { $set: { expiresAt, source: "admin" }, $setOnInsert: { isWorn: true } }, { upsert: true });
   return medal;
+};
+
+/** pays a claim's rewards and marks it done: coins / gift box to the balance, items to the Bag, medals to the profile */
+const grantRewards = async (userId, rewards, claimId) => {
+  const given = [];
+  let coins = 0;
+  for (const [i, r] of (rewards || []).entries()) {
+    if (r.type === "coins" || r.type === "giftbox") {
+      const lo = Math.max(1, Math.floor(r.type === "coins" ? r.coins : r.minCoins));
+      const hi = Math.max(lo, Math.floor(r.type === "coins" ? r.coins : r.maxCoins));
+      const amount = lo === hi ? lo : crypto.randomInt(lo, hi + 1);
+      await coin.credit({ userId, amount, requestId: `greward-${claimId}-${i}`, type: HISTORY_TYPE.GUILD_REWARD });
+      coins += amount;
+      given.push({ type: r.type, coins: amount, name: r.type === "giftbox" ? `Gift box: ${amount} coins` : `${amount} coins` });
+    } else if (ITEM_TYPES.includes(r.type)) {
+      const item = await grantItem(userId, r.itemId, r.days);
+      if (item) given.push({ type: r.type, name: item.skipped ? `${item.name} (${item.skipped})` : item.name, days: item.skipped ? 0 : r.days });
+    } else if (r.type === "medal") {
+      const medal = await grantMedal(userId, r.medalId, r.days);
+      if (medal) given.push({ type: "medal", name: medal.name, days: r.days });
+    }
+  }
+  await GuildRewardClaim.updateOne({ _id: claimId }, { $set: { given, coins, status: "done" } });
+  return { given, coins };
+};
+
+/** validates a reward list from the panel (1–10 rewards) */
+const checkRewards = async (input) => {
+  const list = Array.isArray(input) ? input : [];
+  if (!list.length) throw new GuildRewardError("Add at least one reward.");
+  if (list.length > 10) throw new GuildRewardError("At most 10 rewards.");
+  const rewards = [];
+  for (const r of list) {
+    if (!GUILD_REWARD_TYPES.includes(r?.type)) throw new GuildRewardError("Unknown reward type.");
+    const days = parseInt(r.days, 10);
+    if (r.type === "coins") {
+      const c = parseInt(r.coins, 10);
+      if (!Number.isFinite(c) || c < 1 || c > 100000000) throw new GuildRewardError("Coins reward must be 1 to 100,000,000.");
+      rewards.push({ type: "coins", coins: c });
+    } else if (r.type === "giftbox") {
+      const lo = parseInt(r.minCoins, 10);
+      const hi = parseInt(r.maxCoins, 10);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 1 || hi < lo || hi > 100000000) throw new GuildRewardError("Gift box needs min and max coins (min ≥ 1, max ≥ min).");
+      rewards.push({ type: "giftbox", minCoins: lo, maxCoins: hi });
+    } else if (ITEM_TYPES.includes(r.type)) {
+      const item = oid(r.itemId) && (await StoreItem.findById(r.itemId).select("category").lean());
+      if (!item || item.category !== r.type) throw new GuildRewardError(`Choose a ${ITEM_LABEL[r.type]} from the Mall.`);
+      if (!Number.isFinite(days) || days < 1 || days > 365) throw new GuildRewardError("Item days must be 1 to 365.");
+      rewards.push({ type: r.type, itemId: item._id, days });
+    } else {
+      const medal = oid(r.medalId) && (await Medal.findById(r.medalId).select("_id").lean());
+      if (!medal) throw new GuildRewardError("Choose a medal.");
+      if (!Number.isFinite(days) || days < 0 || days > 365) throw new GuildRewardError("Medal days must be 0 (permanent) to 365.");
+      rewards.push({ type: "medal", medalId: medal._id, days });
+    }
+  }
+  return rewards;
 };
 
 // ───────── App ─────────
@@ -220,25 +284,7 @@ const claim = async ({ userId, taskId, at = new Date() }) => {
     throw error;
   }
 
-  const given = [];
-  let coins = 0;
-  for (const [i, r] of (task.rewards || []).entries()) {
-    if (r.type === "coins" || r.type === "giftbox") {
-      const lo = Math.max(1, Math.floor(r.type === "coins" ? r.coins : r.minCoins));
-      const hi = Math.max(lo, Math.floor(r.type === "coins" ? r.coins : r.maxCoins));
-      const amount = lo === hi ? lo : crypto.randomInt(lo, hi + 1);
-      await coin.credit({ userId, amount, requestId: `greward-${row._id}-${i}`, type: HISTORY_TYPE.GUILD_REWARD });
-      coins += amount;
-      given.push({ type: r.type, coins: amount, name: r.type === "giftbox" ? `Gift box: ${amount} coins` : `${amount} coins` });
-    } else if (ITEM_TYPES.includes(r.type)) {
-      const item = await grantItem(userId, r.itemId, r.days);
-      if (item) given.push({ type: r.type, name: item.name, days: r.days });
-    } else if (r.type === "medal") {
-      const medal = await grantMedal(userId, r.medalId, r.days);
-      if (medal) given.push({ type: "medal", name: medal.name, days: r.days });
-    }
-  }
-  await GuildRewardClaim.updateOne({ _id: row._id }, { $set: { given, coins, status: "done" } });
+  const { given, coins } = await grantRewards(userId, task.rewards, row._id);
   const balance = await User.findById(userId).select("coin").lean();
   return { claimId: row._id, level: task.level, given, coins, coin: balance?.coin ?? 0 };
 };
@@ -254,34 +300,7 @@ const checkTask = async (body) => {
   const minutes = parseInt(body.minutes, 10);
   const maxMinutes = period === "weekly" ? 7 * 1440 : 1440;
   if (!Number.isFinite(minutes) || minutes < 1 || minutes > maxMinutes) throw new GuildRewardError(`Mic minutes must be 1 to ${maxMinutes} for a ${period} task.`);
-  const list = Array.isArray(body.rewards) ? body.rewards : [];
-  if (!list.length) throw new GuildRewardError("Add at least one reward.");
-  if (list.length > 10) throw new GuildRewardError("At most 10 rewards per level.");
-  const rewards = [];
-  for (const r of list) {
-    if (!GUILD_REWARD_TYPES.includes(r?.type)) throw new GuildRewardError("Unknown reward type.");
-    const days = parseInt(r.days, 10);
-    if (r.type === "coins") {
-      const c = parseInt(r.coins, 10);
-      if (!Number.isFinite(c) || c < 1 || c > 100000000) throw new GuildRewardError("Coins reward must be 1 to 100,000,000.");
-      rewards.push({ type: "coins", coins: c });
-    } else if (r.type === "giftbox") {
-      const lo = parseInt(r.minCoins, 10);
-      const hi = parseInt(r.maxCoins, 10);
-      if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 1 || hi < lo || hi > 100000000) throw new GuildRewardError("Gift box needs min and max coins (min ≥ 1, max ≥ min).");
-      rewards.push({ type: "giftbox", minCoins: lo, maxCoins: hi });
-    } else if (ITEM_TYPES.includes(r.type)) {
-      const item = oid(r.itemId) && (await StoreItem.findById(r.itemId).select("category").lean());
-      if (!item || item.category !== r.type) throw new GuildRewardError(`Choose a ${r.type === "frame" ? "frame" : "entry effect"} from the Mall.`);
-      if (!Number.isFinite(days) || days < 1 || days > 365) throw new GuildRewardError("Item days must be 1 to 365.");
-      rewards.push({ type: r.type, itemId: item._id, days });
-    } else {
-      const medal = oid(r.medalId) && (await Medal.findById(r.medalId).select("_id").lean());
-      if (!medal) throw new GuildRewardError("Choose a medal.");
-      if (!Number.isFinite(days) || days < 0 || days > 365) throw new GuildRewardError("Medal days must be 0 (permanent) to 365.");
-      rewards.push({ type: "medal", medalId: medal._id, days });
-    }
-  }
+  const rewards = await checkRewards(body.rewards);
   return {
     level,
     title,
@@ -342,13 +361,14 @@ const removeTask = async (id) => {
   return { _id: task._id, title: task.title };
 };
 
-/** dropdowns: Mall frames and entry effects (reward-only items too) and medals */
+/** dropdowns: Mall items of every reward category (reward-only items too) and medals */
 const options = async () => {
   const [items, medals] = await Promise.all([
     StoreItem.find({ category: { $in: ITEM_TYPES } }).sort({ category: 1, sort: 1, name: 1 }).select("name category image animation isActive").lean(),
     Medal.find({}).sort({ sort: 1, name: 1 }).select("name image isActive metric").lean(),
   ]);
-  return { frames: items.filter((i) => i.category === "frame"), entries: items.filter((i) => i.category === "entry"), medals };
+  const byCategory = Object.fromEntries(ITEM_TYPES.map((c) => [c, items.filter((i) => i.category === c)]));
+  return { items: byCategory, frames: byCategory.frame, entries: byCategory.entry, medals };
 };
 
 const paging = (q) => {
@@ -381,6 +401,7 @@ const claims = async (q = {}) => {
   const filter = {};
   if (clean(q.dreamId, 20)) filter.userId = (await findUser(q.dreamId))?._id || null;
   if (oid(q.taskId)) filter.taskId = oid(q.taskId);
+  if (["mic", "owner", "host"].includes(q.kind)) filter.kind = q.kind === "mic" ? { $in: ["mic", null] } : q.kind;
   const days = dayRange(q.from, q.to);
   if (days) {
     filter.createdAt = {};
@@ -489,6 +510,13 @@ const ensureDefaults = async () => {
 module.exports = {
   GuildRewardError,
   MAX_LEVEL,
+  ITEM_TYPES,
+  IST,
+  DAY,
+  resolveRewards,
+  grantRewards,
+  checkRewards,
+  weekStart: (at) => weekKey(at),
   dayKey,
   weekKey,
   tick,

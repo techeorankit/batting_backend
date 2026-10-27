@@ -17,3 +17,12 @@ exports.claim = handle("claim", async (req) => {
   const r = await svc.claim({ userId: req.user.userId, taskId: req.body?.taskId });
   return { __message: `Lv.${r.level} reward claimed: ${r.given.map((g) => g.name).join(", ") || "done"}`, data: r };
 });
+
+//Room owner / Room host reward tiers
+const room = require("../../util/roomReward.service");
+exports.roomTiers = handle("roomTiers", (req) => room.tiersFor(req.user.userId, req.query.track === "host" ? "host" : "owner"));
+exports.roomAchievers = handle("roomAchievers", (req) => room.achievers({ tierId: req.query.tierId, start: req.query.start, limit: req.query.limit }));
+exports.roomClaim = handle("roomClaim", async (req) => {
+  const r = await room.claim({ userId: req.user.userId, tierId: req.body?.tierId });
+  return { __message: `${r.label} reward claimed: ${r.given.map((g) => g.name).join(", ") || "done"}`, data: r };
+});

@@ -37,3 +37,27 @@ exports.deleteTask = action("deleteTask", async (req) => {
 
 exports.claims = action("claims", (req) => svc.claims(req.query || {}));
 exports.hostTimes = action("hostTimes", (req) => svc.hostTimes(req.query || {}));
+
+// ───────── Room owner / Room host reward tiers ─────────
+const room = require("../../util/roomReward.service");
+
+exports.roomTiers = action("roomTiers", (req) => room.adminTiers(req.query.track));
+exports.roomAchievers = action("roomAchievers", (req) => room.achievers({ tierId: req.query.tierId, start: req.query.start, limit: req.query.limit }));
+
+exports.createRoomTier = action("createRoomTier", async (req) => {
+  const t = await room.createTier(req.body || {});
+  await roleSvc.audit(actor(req), "roomReward.create", "RoomRewardTier", t._id, { track: t.track, threshold: t.threshold }, req.ip);
+  return { __message: `${t.track === "owner" ? "Room owner" : "Room host"} ${room.label(t.threshold)} tier created.`, data: t };
+});
+
+exports.updateRoomTier = action("updateRoomTier", async (req) => {
+  const t = await room.updateTier(req.query.id, req.body || {});
+  await roleSvc.audit(actor(req), "roomReward.update", "RoomRewardTier", t._id, { changed: Object.keys(req.body || {}) }, req.ip);
+  return { __message: `${room.label(t.threshold)} tier updated.`, data: t };
+});
+
+exports.deleteRoomTier = action("deleteRoomTier", async (req) => {
+  const t = await room.removeTier(req.query.id);
+  await roleSvc.audit(actor(req), "roomReward.delete", "RoomRewardTier", t._id, { label: t.label }, req.ip);
+  return { __message: `${t.label} tier deleted.`, data: t };
+});

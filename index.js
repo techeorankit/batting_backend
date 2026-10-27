@@ -111,6 +111,7 @@ async function startServer() {
   //Guild Reward: mic minutes of everyone on a party-room seat, every minute; default tasks on first start
   const guildReward = require("./util/guildReward.service");
   guildReward.ensureDefaults().catch((error) => console.error("guild reward defaults failed:", error?.message));
+  require("./util/roomReward.service").ensureDefaults().catch((error) => console.error("room reward tiers failed:", error?.message));
   cron.schedule("* * * * *", () => guildReward.tick().catch((error) => console.error("host timing tick failed:", error?.message)));
 
   app.use("/storage", express.static(path.join(__dirname, "storage")));

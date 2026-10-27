@@ -62,6 +62,8 @@ historySchema.index({ userId: 1 });
 historySchema.index({ giftId: 1 });
 historySchema.index({ createdAt: -1 });
 historySchema.index({ type: 1, createdAt: -1 }); //rankings: one type over a period
+historySchema.index({ type: 1, receiverUserId: 1, createdAt: -1 }, { partialFilterExpression: { receiverUserId: { $exists: true } } }); //Room Reward: host income
+historySchema.index({ type: 1, voiceRoomId: 1, createdAt: -1 }, { partialFilterExpression: { voiceRoomId: { $exists: true } } }); //Room Reward: room income
 historySchema.index({ userId: 1, requestId: 1 }, { unique: true, partialFilterExpression: { requestId: { $type: "string" } } });
 
 module.exports = mongoose.model("History", historySchema);

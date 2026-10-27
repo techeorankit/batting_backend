@@ -112,5 +112,10 @@ route.patch("/guildReward/task", ...guild, GRW.updateTask);
 route.delete("/guildReward/task", ...guild, GRW.deleteTask);
 route.get("/guildReward/claims", ...guild, GRW.claims);
 route.get("/guildReward/hostTimes", ...guild, GRW.hostTimes);
+route.get("/roomReward/tiers", ...guild, GRW.roomTiers);
+route.get("/roomReward/achievers", ...guild, GRW.roomAchievers);
+route.post("/roomReward/tier", ...guild, GRW.createRoomTier);
+route.patch("/roomReward/tier", ...guild, GRW.updateRoomTier);
+route.delete("/roomReward/tier", ...guild, GRW.deleteRoomTier);
 
 module.exports = route;

@@ -120,5 +120,8 @@ route.get("/star", ...guard, C.weeklyStar);
 const GR = require("../../controllers/client/guildReward.controller");
 route.get("/guildReward/tasks", ...guard, GR.tasks);
 route.post("/guildReward/claim", ...guard, GR.claim);
+route.get("/roomReward/tiers", ...guard, GR.roomTiers);
+route.get("/roomReward/achievers", ...guard, GR.roomAchievers);
+route.post("/roomReward/claim", ...guard, GR.roomClaim);
 
 module.exports = route;

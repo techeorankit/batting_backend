@@ -4,7 +4,8 @@ const mongoose = require("mongoose");
 const guildRewardClaimSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-    taskId: { type: mongoose.Schema.Types.ObjectId, ref: "GuildRewardTask", required: true },
+    taskId: { type: mongoose.Schema.Types.ObjectId, required: true }, //GuildRewardTask (mic level) or RoomRewardTier
+    kind: { type: String, enum: ["mic", "owner", "host"], default: "mic" }, //host timing level, room owner tier, room host tier
     taskTitle: { type: String, default: "" },
     period: { type: String, default: "daily" },
     periodKey: { type: String, required: true }, //day (YYYY-MM-DD) or week start (IST)
