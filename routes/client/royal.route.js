@@ -116,4 +116,9 @@ route.post("/account/password", ...guard, C.accountPassword);
 //Weekly Star
 route.get("/star", ...guard, C.weeklyStar);
 
+//Guild Reward (host timing) in party rooms
+const GR = require("../../controllers/client/guildReward.controller");
+route.get("/guildReward/tasks", ...guard, GR.tasks);
+route.post("/guildReward/claim", ...guard, GR.claim);
+
 module.exports = route;

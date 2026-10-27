@@ -1,0 +1,36 @@
+const mongoose = require("mongoose");
+
+//Guild Reward: host timing tasks ("stay on mic N minutes today / this week") and what they pay out
+const GUILD_REWARD_TYPES = ["coins", "giftbox", "frame", "entry", "medal"];
+
+const rewardSchema = new mongoose.Schema(
+  {
+    type: { type: String, enum: GUILD_REWARD_TYPES, required: true },
+    coins: { type: Number, min: 0, default: 0 }, //coins
+    minCoins: { type: Number, min: 0, default: 0 }, //gift box: random coins between min and max
+    maxCoins: { type: Number, min: 0, default: 0 },
+    itemId: { type: mongoose.Schema.Types.ObjectId, ref: "StoreItem", default: null }, //frame / entry effect
+    medalId: { type: mongoose.Schema.Types.ObjectId, ref: "Medal", default: null },
+    days: { type: Number, min: 0, default: 7 }, //frame / entry / medal validity (0 = medal is permanent)
+  },
+  { _id: false },
+);
+
+const guildRewardTaskSchema = new mongoose.Schema(
+  {
+    title: { type: String, trim: true, required: true },
+    description: { type: String, trim: true, default: "" },
+    period: { type: String, enum: ["daily", "weekly"], default: "daily" },
+    minutes: { type: Number, min: 1, required: true }, //mic minutes needed in the period
+    guildOnly: { type: Boolean, default: true }, //only guild (agency) members can claim
+    rewards: { type: [rewardSchema], default: [] },
+    isActive: { type: Boolean, default: true },
+    sort: { type: Number, default: 0 },
+  },
+  { timestamps: true, versionKey: false },
+);
+
+guildRewardTaskSchema.index({ isActive: 1, sort: 1 });
+
+module.exports = mongoose.model("GuildRewardTask", guildRewardTaskSchema);
+module.exports.GUILD_REWARD_TYPES = GUILD_REWARD_TYPES;

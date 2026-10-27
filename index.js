@@ -108,6 +108,11 @@ async function startServer() {
   roomExtras.ensureDefaults().catch((error) => console.error("room defaults failed:", error?.message));
   cron.schedule("* * * * *", () => roomExtras.refundExpiredBags().catch((error) => console.error("lucky bag refund failed:", error?.message)));
 
+  //Guild Reward: mic minutes of everyone on a party-room seat, every minute; default tasks on first start
+  const guildReward = require("./util/guildReward.service");
+  guildReward.ensureDefaults().catch((error) => console.error("guild reward defaults failed:", error?.message));
+  cron.schedule("* * * * *", () => guildReward.tick().catch((error) => console.error("host timing tick failed:", error?.message)));
+
   app.use("/storage", express.static(path.join(__dirname, "storage")));
 
   db.on("error", () => {

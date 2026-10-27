@@ -103,4 +103,14 @@ route.patch("/seller/update", checkPermission(MODULES.COIN_SELLER), access, C.up
 route.patch("/seller/reset", checkPermission(MODULES.COIN_SELLER), access, C.resetSeller);
 route.delete("/seller/delete", checkPermission(MODULES.COIN_SELLER), access, C.deleteSeller);
 
+//Guild Reward: host timing tasks, claim records, mic minutes
+const GRW = require("../../controllers/admin/guildReward.controller");
+route.get("/guildReward/tasks", ...guild, GRW.tasks);
+route.get("/guildReward/options", ...guild, GRW.options);
+route.post("/guildReward/task", ...guild, GRW.createTask);
+route.patch("/guildReward/task", ...guild, GRW.updateTask);
+route.delete("/guildReward/task", ...guild, GRW.deleteTask);
+route.get("/guildReward/claims", ...guild, GRW.claims);
+route.get("/guildReward/hostTimes", ...guild, GRW.hostTimes);
+
 module.exports = route;
