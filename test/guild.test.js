@@ -178,3 +178,32 @@ test("guild information lists every agency; new guild makes an agency; delete re
   await svc.removeGuild({ actor, id: plain._id, kind: "agency" });
   assert.equal((await svc.guilds({ guildId: "AG111111" })).total, 0);
 });
+
+test("guild information: agency page fields, enable/disable toggle, edit agency fields, host count", async () => {
+  const Agency = require("../models/agency.model");
+  const Host = require("../models/host.model");
+  const owner = await user("Field Boss");
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Field Agency" });
+  const agency = await Agency.findOne({ ownerUserId: owner._id }).lean();
+  const h = await user("Field Host");
+  await Host.create({ uniqueId: "hf1", userId: h._id, agencyId: agency._id, status: 2, isFake: false });
+  await Host.create({ uniqueId: "hf2", userId: (await user("Pending Host"))._id, agencyId: agency._id, status: 1, isFake: false });
+
+  await svc.reviseGuild({ id: agency._id, kind: "agency", agencyFields: { commission: "15", countryCode: "+91", mobileNumber: "98765 43210", whatsapp: "+91 98765 43210", country: "India", description: "Top agency" } });
+  await assert.rejects(svc.reviseGuild({ id: agency._id, kind: "agency", agencyFields: { commission: "0" } }), /Commission/);
+  await assert.rejects(svc.reviseGuild({ id: agency._id, kind: "agency", agencyFields: { whatsapp: "abc" } }), /WhatsApp/);
+  let row = (await svc.guilds({ guildId: g.familyId })).rows[0];
+  assert.deepEqual(
+    [row.commission, row.countryCode, row.mobileNumber, row.whatsapp, row.country, row.description, row.totalHosts, row.isBlock],
+    [15, 91, 9876543210, "+91 98765 43210", "india", "Top agency", 1, false],
+  );
+  assert.equal(row.password, undefined);
+
+  assert.equal((await svc.setBlock({ id: agency._id })).isBlock, true);
+  row = (await svc.guilds({ guildId: g.familyId })).rows[0];
+  assert.equal(row.isBlock, true);
+  assert.ok((await svc.guilds({ isBlock: "true", limit: 100 })).rows.some((r) => String(r._id) === String(agency._id)));
+  assert.ok(!(await svc.guilds({ isBlock: "false", limit: 100 })).rows.some((r) => String(r._id) === String(agency._id)));
+  assert.equal((await svc.setBlock({ id: agency._id, isBlock: false })).isBlock, false);
+  await assert.rejects(svc.setBlock({ id: g._id }), /Agency not found/);
+});

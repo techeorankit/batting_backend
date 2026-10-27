@@ -83,6 +83,7 @@ route.get("/guild/list", ...guild, G.guilds);
 route.post("/guild/create", ...guild, art, G.createGuild);
 route.patch("/guild/revise", ...guild, art, G.reviseGuild);
 route.delete("/guild/delete", ...guild, G.deleteGuild);
+route.patch("/guild/block", ...guild, G.setBlock);
 route.get("/guild/members", ...guild, G.members);
 route.post("/guild/member/add", ...guild, G.addMember);
 route.patch("/guild/member/role", ...guild, G.setRole);

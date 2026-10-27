@@ -76,6 +76,7 @@ const guilds = async (q = {}) => {
   if (code) match.$or = [{ guildId: code }, { agencyCode: code }];
   if (name) match.name = { $regex: escape(name), $options: "i" };
   if (clean(q.ownerDream, 20)) match.ownerId = (await findUser(q.ownerDream))?._id || null;
+  if (q.isBlock === "true" || q.isBlock === "false") match.isBlock = q.isBlock === "true";
   const page = [{ $match: match }, { $sort: { createdAt: -1, _id: -1 } }];
   const fromAgencies = [
     {
@@ -87,14 +88,14 @@ const guilds = async (q = {}) => {
       },
     },
     { $set: { f: { $first: "$f" } } },
-    { $project: { kind: { $literal: "agency" }, familyRef: "$f._id", guildId: { $ifNull: ["$f.familyId", "$agencyCode"] }, agencyCode: 1, name: 1, ownerId: { $ifNull: ["$f.ownerId", "$ownerUserId"] }, createdAt: 1 } },
+    { $project: { kind: { $literal: "agency" }, familyRef: "$f._id", guildId: { $ifNull: ["$f.familyId", "$agencyCode"] }, agencyCode: 1, name: 1, ownerId: { $ifNull: ["$f.ownerId", "$ownerUserId"] }, isBlock: { $ifNull: ["$isBlock", false] }, createdAt: 1 } },
     ...page,
   ];
   const fromGuilds = [
     { $match: { isDisbanded: false } },
     { $lookup: { from: Agency.collection.name, localField: "agencyId", foreignField: "_id", as: "a" } },
     { $match: { a: { $size: 0 } } },
-    { $project: { kind: { $literal: "guild" }, familyRef: "$_id", guildId: "$familyId", agencyCode: { $literal: "" }, name: 1, ownerId: 1, createdAt: 1 } },
+    { $project: { kind: { $literal: "guild" }, familyRef: "$_id", guildId: "$familyId", agencyCode: { $literal: "" }, name: 1, ownerId: 1, isBlock: { $literal: false }, createdAt: 1 } },
     ...page,
   ];
   //both sources sorted by date, merged here
@@ -108,13 +109,16 @@ const guilds = async (q = {}) => {
   ]);
   const merged = [...agencyRows, ...guildRows].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt) || String(b._id).localeCompare(String(a._id))).slice(skip, take);
 
-  const [fams, ags, owners] = await Promise.all([
+  const agencyIds = merged.filter((r) => r.kind === "agency").map((r) => r._id);
+  const [fams, ags, owners, hosts] = await Promise.all([
     Family.find({ _id: { $in: merged.map((r) => r.familyRef).filter(Boolean) } }).select("image announcement memberCount maxMembers contribution").lean(),
-    Agency.find({ _id: { $in: merged.filter((r) => r.kind === "agency").map((r) => r._id) } }).select("image memberUserIds ownerUserId isBlock").lean(),
+    Agency.find({ _id: { $in: agencyIds } }).select("-password").lean(),
     User.find({ _id: { $in: merged.map((r) => r.ownerId).filter(Boolean) } }).select(USER_FIELDS).lean(),
+    //the Agency page counts approved, real hosts
+    Host.aggregate([{ $match: { agencyId: { $in: agencyIds }, status: 2, isFake: false } }, { $group: { _id: "$agencyId", n: { $sum: 1 } } }]),
   ]);
   const byId = (list) => new Map(list.map((x) => [String(x._id), x]));
-  const [famMap, agMap, ownerMap] = [byId(fams), byId(ags), byId(owners)];
+  const [famMap, agMap, ownerMap, hostMap] = [byId(fams), byId(ags), byId(owners), byId(hosts)];
   return {
     total: agencyTotal + guildTotal,
     rows: merged.map((r) => {
@@ -134,6 +138,19 @@ const guilds = async (q = {}) => {
         maxMembers: f?.maxMembers || 0,
         level: levelOf(f?.contribution),
         isBlock: Boolean(a?.isBlock),
+        //the Agency page's own fields
+        commission: a?.commission || 0,
+        email: a?.email || "",
+        countryCode: a?.countryCode || 0,
+        mobileNumber: a?.mobileNumber || 0,
+        whatsapp: a?.whatsapp || "",
+        country: a?.country || "",
+        countryFlagImage: a?.countryFlagImage || "",
+        description: a?.description || "",
+        totalHosts: hostMap.get(String(r._id))?.n || 0,
+        hostCoins: a?.hostCoins || 0,
+        totalEarnings: a?.totalEarnings || 0,
+        netAvailableEarnings: a?.netAvailableEarnings || 0,
         owner,
         ownerDream: idOf(owner),
         createdAt: r.createdAt,
@@ -182,8 +199,44 @@ const createGuild = async ({ actor, ownerDream, name, announcement, image, maxMe
   return { ...family.toObject(), agencyCode: agency.agencyCode };
 };
 
+/** Agency page fields an agency row can change here (login email and password stay on the Agency page). */
+const applyAgencyFields = (agency, f) => {
+  if (f.commission !== undefined && String(f.commission).trim() !== "") {
+    const c = Number(f.commission);
+    if (!Number.isFinite(c) || c <= 0 || c > 100) throw new GuildError("Commission must be more than 0 and at most 100.");
+    agency.commission = c;
+  }
+  if (f.countryCode !== undefined && String(f.countryCode).trim() !== "") {
+    const cc = parseInt(String(f.countryCode).replace(/\D/g, ""), 10);
+    if (!Number.isFinite(cc) || cc <= 0 || cc > 9999) throw new GuildError("Enter a valid country code.");
+    agency.countryCode = cc;
+  }
+  if (f.mobileNumber !== undefined && String(f.mobileNumber).trim() !== "") {
+    const digits = String(f.mobileNumber).replace(/\D/g, "");
+    if (digits.length < 5 || digits.length > 15) throw new GuildError("Enter a valid mobile number.");
+    agency.mobileNumber = Number(digits);
+  }
+  if (f.whatsapp !== undefined) {
+    const w = clean(f.whatsapp, 25);
+    if (w && !/^\+?[0-9 \-]{7,20}$/.test(w)) throw new GuildError("Enter a valid WhatsApp number.");
+    agency.whatsapp = w;
+  }
+  if (f.country !== undefined && clean(f.country, 60)) agency.country = clean(f.country, 60).toLowerCase();
+  if (f.countryFlagImage !== undefined && clean(f.countryFlagImage, 300)) agency.countryFlagImage = clean(f.countryFlagImage, 300);
+  if (f.description !== undefined) agency.description = clean(f.description, 500);
+};
+
+/** Enable / disable (block) an agency, as on the Agency page. */
+const setBlock = async ({ id, isBlock }) => {
+  const agency = await Agency.findById(mongoose.Types.ObjectId.isValid(id) ? id : null);
+  if (!agency) throw new GuildError("Agency not found.");
+  agency.isBlock = isBlock === undefined ? !agency.isBlock : isBlock === true || isBlock === "true";
+  await agency.save();
+  return { _id: agency._id, name: agency.name, isBlock: agency.isBlock };
+};
+
 /** Revise name / photo (announcement and max members still accepted). An agency row updates its guild too. */
-const reviseGuild = async ({ id, kind, name, announcement, image, maxMembers }) => {
+const reviseGuild = async ({ id, kind, name, announcement, image, maxMembers, agencyFields = {} }) => {
   const oid = mongoose.Types.ObjectId.isValid(id) ? id : null;
   const agency = kind === "agency" ? await Agency.findById(oid) : null;
   if (kind === "agency" && !agency) throw new GuildError("Agency not found.");
@@ -208,7 +261,10 @@ const reviseGuild = async ({ id, kind, name, announcement, image, maxMembers }) 
     }
     await family.save();
   }
-  if (agency) await agency.save();
+  if (agency) {
+    applyAgencyFields(agency, agencyFields);
+    await agency.save();
+  }
   const row = agency || family;
   return { _id: row._id, name: row.name, familyId: family?.familyId || agency?.agencyCode };
 };
@@ -444,4 +500,4 @@ const dailyRewardDetail = async ({ userId, day }) => {
   return rows.map((h) => ({ _id: h._id, sender: h.userId ? { name: h.userId.name, dreamId: idOf(h.userId) } : null, giftImage: h.giftImage, giftCount: h.giftCount, coins: h.userCoin, createdAt: h.createdAt }));
 };
 
-module.exports = { GuildError, levelOf, guilds, createGuild, reviseGuild, disbandGuild, removeAgency, removeGuild, members, addMember, setRole, removeMember, operations, dailyRewards, dailyRewardDetail };
+module.exports = { GuildError, levelOf, guilds, createGuild, reviseGuild, disbandGuild, removeAgency, removeGuild, setBlock, members, addMember, setRole, removeMember, operations, dailyRewards, dailyRewardDetail };

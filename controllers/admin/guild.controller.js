@@ -34,9 +34,15 @@ exports.createGuild = action("createGuild", async (req) => {
 
 exports.reviseGuild = action("reviseGuild", async (req) => {
   const b = req.body || {};
-  const g = await svc.reviseGuild({ id: req.query.id, kind: req.query.kind, name: b.name, announcement: b.announcement, image: imageOf(req), maxMembers: b.maxMembers });
+  const g = await svc.reviseGuild({ id: req.query.id, kind: req.query.kind, name: b.name, announcement: b.announcement, image: imageOf(req), maxMembers: b.maxMembers, agencyFields: b });
   await roleSvc.audit(actor(req), "guild.revise", req.query.kind === "agency" ? "Agency" : "Family", g._id, { changed: Object.keys(b) }, req.ip);
   return { __message: "Guild updated.", data: g };
+});
+
+exports.setBlock = action("setBlock", async (req) => {
+  const r = await svc.setBlock({ id: req.query.id, isBlock: req.body?.isBlock });
+  await roleSvc.audit(actor(req), r.isBlock ? "agency.block" : "agency.unblock", "Agency", r._id, { name: r.name }, req.ip);
+  return { __message: `Agency ${r.isBlock ? "disabled (blocked)" : "enabled"}.`, data: r };
 });
 
 exports.deleteGuild = action("deleteGuild", async (req) => {
