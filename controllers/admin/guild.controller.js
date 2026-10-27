@@ -34,17 +34,18 @@ exports.createGuild = action("createGuild", async (req) => {
 
 exports.reviseGuild = action("reviseGuild", async (req) => {
   const b = req.body || {};
-  const g = await svc.reviseGuild({ id: req.query.id, name: b.name, announcement: b.announcement, image: imageOf(req), maxMembers: b.maxMembers });
-  await roleSvc.audit(actor(req), "guild.revise", "Family", g._id, { changed: Object.keys(b) }, req.ip);
+  const g = await svc.reviseGuild({ id: req.query.id, kind: req.query.kind, name: b.name, announcement: b.announcement, image: imageOf(req), maxMembers: b.maxMembers });
+  await roleSvc.audit(actor(req), "guild.revise", req.query.kind === "agency" ? "Agency" : "Family", g._id, { changed: Object.keys(b) }, req.ip);
   return { __message: "Guild updated.", data: g };
 });
 
 exports.deleteGuild = action("deleteGuild", async (req) => {
+  const kind = req.query.kind === "agency" ? "agency" : "guild";
   const ids = [].concat(req.body?.ids || req.query.id || []);
   let done = 0;
   for (const id of ids) {
-    const r = await svc.disbandGuild({ actor: actor(req), id });
-    await roleSvc.audit(actor(req), "guild.delete", "Family", r._id, { members: r.members }, req.ip);
+    const r = await svc.removeGuild({ actor: actor(req), id, kind });
+    await roleSvc.audit(actor(req), "guild.delete", kind === "agency" ? "Agency" : "Family", r._id, { members: r.members }, req.ip);
     done++;
   }
   return { __message: `${done} guild(s) deleted.`, data: { deleted: done } };

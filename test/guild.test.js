@@ -131,3 +131,50 @@ test("daily reward record: gift coins per member and day, totals and details", a
   const detail = await svc.dailyRewardDetail({ userId: m._id, day: r.rows[0].day });
   assert.deepEqual(detail.map((d) => d.coins).sort((a, b) => a - b), [100, 300]);
 });
+
+test("guild information lists every agency; new guild makes an agency; delete removes the agency and its guild", async () => {
+  const Agency = require("../models/agency.model");
+  const Host = require("../models/host.model");
+  await Agency.init();
+  //an agency made on the Agency page (no owner user, no guild page) is listed too
+  const plain = await Agency.create({ agencyCode: "AG111111", name: "Panel Agency", image: "storage/a.png" });
+  const owner = await user("Agency Boss", { image: "storage/boss.png" });
+  const g = await svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Fresh Agency", image: "storage/photo.png" });
+  const agency = await Agency.findOne({ ownerUserId: owner._id }).lean();
+  assert.ok(agency && agency.agencyCode === g.agencyCode);
+  assert.equal((await Family.findById(g._id).lean()).agencyId.toString(), agency._id.toString());
+  await assert.rejects(svc.createGuild({ actor, ownerDream: owner.uniqueId, name: "Twice" }), /already/);
+
+  const list = await svc.guilds({ limit: 100 });
+  const row = list.rows.find((r) => String(r._id) === String(agency._id));
+  assert.deepEqual([row.kind, row.familyId, row.hasGuild, row.image, row.memberCount, row.ownerDream], ["agency", g.familyId, true, "storage/photo.png", 1, owner.uniqueId]);
+  const panelRow = list.rows.find((r) => String(r._id) === String(plain._id));
+  assert.deepEqual([panelRow.kind, panelRow.familyId, panelRow.hasGuild], ["agency", "AG111111", false]);
+  assert.equal((await svc.guilds({ guildId: "AG111111" })).total, 1);
+  assert.equal((await svc.guilds({ guildId: g.agencyCode })).total, 1);
+  assert.ok(!list.rows.some((r) => r.kind === "guild" && String(r._id) === String(g._id))); //not listed twice
+
+  //paging over both sources
+  const p1 = await svc.guilds({ limit: 1, start: 1 });
+  const p2 = await svc.guilds({ limit: 1, start: 2 });
+  assert.equal(p1.total, list.total);
+  assert.notEqual(String(p1.rows[0]._id), String(p2.rows[0]._id));
+
+  //revise an agency row: name and photo on both
+  await svc.reviseGuild({ id: agency._id, kind: "agency", name: "Renamed", image: "storage/new.png" });
+  assert.deepEqual([(await Agency.findById(agency._id).lean()).name, (await Family.findById(g._id).lean()).image], ["Renamed", "storage/new.png"]);
+
+  //members follow the agency
+  const m = await user("Agency Member");
+  await svc.addMember({ actor, guild: g.familyId, dreamId: m.uniqueId });
+  assert.deepEqual((await Agency.findById(agency._id).lean()).memberUserIds.map(String), [String(m._id)]);
+
+  const host = await Host.create({ userId: m._id, agencyId: agency._id });
+  await svc.removeGuild({ actor, id: agency._id, kind: "agency" });
+  assert.equal(await Agency.exists({ _id: agency._id }), null);
+  assert.equal((await Family.findById(g._id).lean()).isDisbanded, true);
+  assert.equal((await User.findById(m._id).lean()).familyId, null);
+  assert.equal((await Host.findById(host._id).lean()).agencyId, null);
+  await svc.removeGuild({ actor, id: plain._id, kind: "agency" });
+  assert.equal((await svc.guilds({ guildId: "AG111111" })).total, 0);
+});

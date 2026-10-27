@@ -2,6 +2,7 @@ const Agency = require("../../models/agency.model");
 const Admin = require("../../models/admin.model");
 const SubAdmin = require("../../models/subAdmin.model");
 const User = require("../../models/user.model");
+const Family = require("../../models/family.model");
 
 //generateAgencyCode
 const generateAgencyCode = require("../../util/generateAgencyCode");
@@ -145,6 +146,10 @@ exports.updateAgency = async (req, res) => {
     // }
 
     await agency.save();
+    //the guild page in the app shows the same name and photo
+    const familySet = { name: String(agency.name || "").trim().slice(0, 30) || "Agency" };
+    if (req.file) familySet.image = agency.image;
+    await Family.updateMany({ agencyId: agency._id, isDisbanded: false }, { $set: familySet });
 
     agency.password = cryptr.decrypt(agency.password);
 
@@ -330,7 +335,8 @@ exports.deleteAgency = async (req, res) => {
       return res.status(200).json({ status: false, message: "Agency not found." });
     }
 
-    await agency.deleteOne();
+    //its guild page in the app closes with it and its hosts leave it
+    await require("../../util/guildAdmin.service").removeAgency({ actor: require("../../util/role.service").actorOf(req), id: agency._id });
 
     return res.status(200).json({
       status: true,
