@@ -74,6 +74,7 @@ const royalConfigSchema = new mongoose.Schema(
     starGiftIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Gift" }], //this week's two star gifts (empty: picked automatically)
     starRewards: { type: [starRewardSchema], default: [] },
     starRules: { type: String, trim: true, default: "" },
+    userLevels: { type: mongoose.Schema.Types.Mixed, default: null }, //Wealth & Charm level curves and badges (util/userLevel.service)
     referralCoins: { type: Number, min: 0, default: 1000 }, //paid to the inviter per new account
     referralWindowDays: { type: Number, min: 1, max: 90, default: 7 }, //how long after sign-up a code can be entered
     roomThemes: { type: [roomThemeSchema], default: [] },

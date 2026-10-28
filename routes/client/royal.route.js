@@ -68,6 +68,15 @@ route.get("/family/stars", ...guard, C.familyStars);
 route.get("/family/records", ...guard, C.familyRecords);
 route.get("/family/rules", ...guard, C.familyRules);
 route.get("/family/levels", ...guard, C.familyLevels);
+//Wealth & Charm level settings (the app works out the levels with them)
+route.get("/userLevels", ...guard, async (req, res) => {
+  try {
+    return res.status(200).json({ status: true, message: "Success", data: await require("../../util/userLevel.service").settings() });
+  } catch (error) {
+    console.error("userLevels", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+});
 
 //Official notices
 route.get("/announcements", ...guard, C.announcements);

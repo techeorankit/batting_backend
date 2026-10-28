@@ -118,6 +118,17 @@ route.patch("/roomTheme/applyDefault", ...emoji, RT.applyDefaultToAll);
 route.get("/roomTheme/rooms", ...emoji, RT.rooms);
 route.patch("/roomTheme/room", ...emoji, themePic, RT.setRoom);
 route.patch("/roomTheme/room/clear", ...emoji, RT.clearRoom);
+//Wealth & Charm levels: curves, badges, Level page text, one user's level
+const UL = require("../../controllers/admin/userLevel.controller");
+const levels = [checkPermission(MODULES.USER), access];
+const levelIcon = handleUpload(safeUpload({ maxMb: 4 }).fields([{ name: "image", maxCount: 1 }]));
+route.get("/userLevel/settings", ...levels, UL.settings);
+route.patch("/userLevel/settings", ...levels, UL.save);
+route.patch("/userLevel/reset", ...levels, UL.reset);
+route.post("/userLevel/icon", ...levels, levelIcon, UL.icon);
+route.get("/userLevel/user", ...levels, UL.user);
+route.get("/userLevel/top", ...levels, UL.top);
+route.patch("/userLevel/adjust", ...levels, UL.adjust);
 //User Salary: policies, host salary, crystals
 const SA = require("../../controllers/admin/salary.controller");
 const salary = [checkPermission(MODULES.SALARY), access];
