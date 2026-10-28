@@ -113,6 +113,8 @@ async function startServer() {
   const guildReward = require("./util/guildReward.service");
   guildReward.ensureDefaults().catch((error) => console.error("guild reward defaults failed:", error?.message));
   require("./util/roomReward.service").ensureDefaults().catch((error) => console.error("room reward tiers failed:", error?.message));
+  //Emoji Chatroom: default packs (normal emojis and the bundled animated stickers) on first start
+  require("./util/emoji.service").ensureDefaults().catch((error) => console.error("emoji packs failed:", error?.message));
   //User Salary: policy tables, and last month paid on the 1st (India time)
   const salarySvc = require("./util/salary.service");
   salarySvc.ensureDefaults().catch((error) => console.error("salary policies failed:", error?.message));

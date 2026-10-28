@@ -18,6 +18,8 @@ const me = (req) => req.user.userId;
 
 exports.themes = handle("themes", () => extras.themes());
 exports.stickers = handle("stickers", () => extras.stickers());
+//Emoji Chatroom packs (normal emojis, pictures, animations) set in the admin panel
+exports.emojis = handle("emojis", () => require("../../util/emoji.service").packs());
 
 //room cover or custom theme background; the path is then saved with updateVoiceRoom
 exports.uploadImage = handle("uploadImage", (req) => {

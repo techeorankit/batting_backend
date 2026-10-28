@@ -33,6 +33,7 @@ route.get("/roleCatalogue", ...guard, VoiceRoomController.roleCatalogue);
 //room extras: themes, stickers, images, contribution, user management, invites, lucky bags
 route.get("/roomThemes", ...guard, Extras.themes);
 route.get("/roomStickers", ...guard, Extras.stickers);
+route.get("/roomEmojis", ...guard, Extras.emojis);
 route.post("/roomImage", ...guard, roomImage, Extras.uploadImage);
 route.get("/roomContribution", ...guard, Extras.contribution);
 route.get("/roomUsers", ...guard, Extras.users);

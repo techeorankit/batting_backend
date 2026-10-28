@@ -93,6 +93,19 @@ route.delete("/familyLevel", ...guild, FL.deleteLevel);
 route.get("/familyLevel/settings", ...guild, FL.settings);
 route.patch("/familyLevel/settings", ...guild, FL.saveSettings);
 route.patch("/guild/exp", ...guild, FL.adjustExp);
+//Emoji Chatroom: emoji packs of the party-room chat
+const EM = require("../../controllers/admin/emoji.controller");
+const emoji = [checkPermission(MODULES.VOICE_ROOM), access];
+const emojiFiles = handleUpload(safeUpload({ maxMb: 8 }).fields([{ name: "images", maxCount: 50 }, { name: "icon", maxCount: 1 }]));
+route.get("/emoji/packs", ...emoji, EM.packs);
+route.post("/emoji/pack", ...emoji, emojiFiles, EM.createPack);
+route.patch("/emoji/pack", ...emoji, emojiFiles, EM.updatePack);
+route.delete("/emoji/pack", ...emoji, EM.deletePack);
+route.get("/emoji/list", ...emoji, EM.emojis);
+route.post("/emoji/text", ...emoji, EM.addText);
+route.post("/emoji/files", ...emoji, emojiFiles, EM.addFiles);
+route.patch("/emoji", ...emoji, EM.updateEmoji);
+route.patch("/emoji/delete", ...emoji, EM.deleteEmojis);
 //User Salary: policies, host salary, crystals
 const SA = require("../../controllers/admin/salary.controller");
 const salary = [checkPermission(MODULES.SALARY), access];

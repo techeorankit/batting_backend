@@ -280,7 +280,8 @@ module.exports = (socket) => {
     try {
       const ctx = socket.data.voice;
       if (!ctx || !throttle(socket, "voiceLastStickerAt", 1500)) return;
-      const sticker = extras.stickerById(String(parse(data).stickerId || ""));
+      //an Emoji Chatroom picture / animation (or a bundled sticker id from older apps)
+      const sticker = await require("../util/emoji.service").resolveSticker(String(parse(data).stickerId || ""), extras.stickerById);
       if (!sticker) return fail("Sticker not found.");
       if (await extras.isMuted(ctx.roomObjectId, ctx.userId)) return fail("You are forbidden to chat in this room.");
       io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomSticker", { sticker, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: Date.now() });
