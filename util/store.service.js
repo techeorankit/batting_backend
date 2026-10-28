@@ -129,4 +129,4 @@ const expireEquipped = async () => {
   return userIds.length;
 };
 
-module.exports = { StoreError, listItems, purchase, bag, setEquipped, syncEquipped, expireEquipped };
+module.exports = { StoreError, listItems, purchase, bag, setEquipped, syncEquipped, expireEquipped, specialIdTakenBy };

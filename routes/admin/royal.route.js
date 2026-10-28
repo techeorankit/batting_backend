@@ -28,6 +28,15 @@ route.get("/storeItem/list", checkPermission(MODULES.MALL), access, C.storeItem.
 route.post("/storeItem/create", checkPermission(MODULES.MALL), access, art, C.storeItem.create);
 route.patch("/storeItem/update", checkPermission(MODULES.MALL), access, art, C.storeItem.update);
 route.delete("/storeItem/delete", checkPermission(MODULES.MALL), access, C.storeItem.remove);
+//Special ID: IDs sold in the Mall, give / take back
+const SID = require("../../controllers/admin/specialId.controller");
+const mall = [checkPermission(MODULES.MALL), access];
+route.get("/specialId/list", ...mall, SID.list);
+route.post("/specialId", ...mall, SID.create);
+route.patch("/specialId", ...mall, SID.update);
+route.delete("/specialId", ...mall, SID.remove);
+route.patch("/specialId/give", ...mall, SID.give);
+route.patch("/specialId/revoke", ...mall, SID.revoke);
 
 //SVIP / Nobility plans
 route.get("/membershipTier/list", checkPermission(MODULES.MEMBERSHIP), access, C.membershipTier.list);
