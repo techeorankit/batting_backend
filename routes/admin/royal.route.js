@@ -153,6 +153,11 @@ route.patch("/crystal/sellerPay", ...salary, SA.sellerPay);
 route.get("/crystal/sellerHistory", ...salary, SA.sellerHistory);
 route.get("/crystal/sellerReceived", ...salary, SA.sellerReceived);
 route.patch("/crystal/adjust", ...salary, SA.adjust);
+//Salary User: add / take a user's coins, diamonds and crystals
+const WA = require("../../controllers/admin/walletAdmin.controller");
+route.get("/wallet/user", ...salary, WA.user);
+route.patch("/wallet/adjust", ...salary, WA.adjust);
+route.get("/wallet/logs", ...salary, WA.logs);
 route.get("/guild/members", ...guild, G.members);
 route.post("/guild/member/add", ...guild, G.addMember);
 route.patch("/guild/member/role", ...guild, G.setRole);
