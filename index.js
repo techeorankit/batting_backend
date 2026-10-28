@@ -113,6 +113,10 @@ async function startServer() {
   const guildReward = require("./util/guildReward.service");
   guildReward.ensureDefaults().catch((error) => console.error("guild reward defaults failed:", error?.message));
   require("./util/roomReward.service").ensureDefaults().catch((error) => console.error("room reward tiers failed:", error?.message));
+  //User Salary: policy tables, and last month paid on the 1st (India time)
+  const salarySvc = require("./util/salary.service");
+  salarySvc.ensureDefaults().catch((error) => console.error("salary policies failed:", error?.message));
+  cron.schedule("20 0 1 * *", () => salarySvc.autoSettle().then((r) => r && console.log("Salary paid:", JSON.stringify(r))).catch((error) => console.error("salary settle failed:", error?.message)), { timezone: "Asia/Kolkata" });
   cron.schedule("* * * * *", () => guildReward.tick().catch((error) => console.error("host timing tick failed:", error?.message)));
 
   app.use("/storage", express.static(path.join(__dirname, "storage")));

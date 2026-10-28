@@ -54,6 +54,7 @@ exports.HISTORY_TYPE = {
   SELLER_BALANCE_ADMIN: 33, //admin added / removed coin seller Balance
   SELLER_RECHARGE: 34, //coin seller bought Balance with Recharge Online
   GUILD_REWARD: 35, //Guild Reward: host timing task coins / gift box
+  CRYSTAL_RECHARGE: 36, //Recharge By Salary: crystals swapped for coins
 };
 
 exports.MESSAGE_TYPE = {

@@ -56,7 +56,7 @@ const editUser = async ({ userId, fields = {} }) => {
 //what can be reset and the fields it clears
 const RESET_PARTS = {
   coins: { label: "Wallet coins", set: { coin: 0 } },
-  diamonds: { label: "Diamonds", set: { diamonds: 0 } },
+  diamonds: { label: "Diamonds & crystals", set: { diamonds: 0, crystals: 0 } },
   levels: { label: "Wealth & charm levels", set: { wealth: 0, charm: 0, spentCoins: 0, rechargedCoins: 0 } },
   profile: { label: "Profile (name, photo, bio)", set: { bio: "", selfIntro: "", image: "" } }, //name set per user below
   password: { label: "Account password", set: { passwordHash: "", passwordSetAt: null } },

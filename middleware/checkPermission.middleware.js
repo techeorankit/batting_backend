@@ -28,6 +28,7 @@ const MODULES = {
   SETTING: "Setting",
   BAN: "Ban",
   BANNER: "Banner",
+  SALARY: "Salary",
 };
 
 /**

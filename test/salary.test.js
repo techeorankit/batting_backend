@@ -1,0 +1,208 @@
+//User Salary: the live / audio policy tables, a host's month (target and days on air), the monthly payment in crystals,
+//and the crystal wallet (Recharge By Salary, Withdraw With Super Coins Seller / My Host Agent, Official Withdraw).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+
+global.settingJSON = {};
+
+const url = process.env.TEST_MONGO_URL_SALARY || "mongodb://127.0.0.1:27017/dreamlive_salary_test";
+if (!/test/i.test(url)) throw new Error("Refusing to run: test database URL must contain 'test'");
+
+const User = require("../models/user.model");
+const Host = require("../models/host.model");
+const Agency = require("../models/agency.model");
+const Family = require("../models/family.model");
+const History = require("../models/history.model");
+const HostTime = require("../models/hostTime.model");
+const LiveBroadcastHistory = require("../models/liveBroadcastHistory.model");
+const SalaryPolicy = require("../models/salaryPolicy.model");
+const SalaryRecord = require("../models/salaryRecord.model");
+const CrystalLog = require("../models/crystalLog.model");
+const CrystalWithdraw = require("../models/crystalWithdraw.model");
+const CoinSeller = require("../models/coinSeller.model");
+const PaymentMethod = require("../models/paymentMethod.model");
+const salary = require("../util/salary.service");
+const crystal = require("../util/crystal.service");
+const { clearCache } = require("../util/royalConfig");
+const { HISTORY_TYPE } = require("../types/constant");
+
+let n = 0;
+const user = (name, extra = {}) => User.create({ name, uniqueId: String(56000000 + ++n), firebaseUid: `${name}-${n}`, ...extra });
+const MONTH = "2026-09";
+let h = 0;
+
+//an agency (owner + BD) with one host; type voice → audio policy, live → live policy
+const agencyWithHost = async (type) => {
+  const [owner, bd, hostUser] = await Promise.all([user(`owner-${type}`), user(`bd-${type}`), user(`host-${type}`)]);
+  const agency = await Agency.create({ name: `Agency ${type}`, agencyCode: `A${++h}${type}`, ownerUserId: owner._id, bdUserId: bd._id });
+  await Family.create({ familyId: `F${h}`, name: `Agency ${type}`, ownerId: owner._id, agencyId: agency._id, familyType: type });
+  const host = await Host.create({ userId: hostUser._id, agencyId: agency._id, status: 2, uniqueId: `H${h}${type}` });
+  await User.updateOne({ _id: hostUser._id }, { $set: { isHost: true, hostId: host._id } });
+  return { owner, bd, hostUser, agency, host };
+};
+const micDays = (userId, count, minutes) =>
+  HostTime.insertMany(Array.from({ length: count }, (_, i) => ({ userId, day: `${MONTH}-${String(i + 1).padStart(2, "0")}`, minutes })));
+//noon IST on day d of the month
+const at = (d) => new Date(`${MONTH}-${String(d).padStart(2, "0")}T06:30:00.000Z`);
+let g = 0;
+const crystalsOf = async (u) => (await User.findById(u._id).select("crystals").lean()).crystals || 0;
+let r = 0;
+const rid = () => `req-${++r}`;
+
+test.before(async () => {
+  await mongoose.connect(url, { serverSelectionTimeoutMS: 5000 });
+  await mongoose.connection.dropDatabase();
+  await Promise.all([User.init(), Host.init(), Agency.init(), Family.init(), History.init(), HostTime.init(), SalaryPolicy.init(), SalaryRecord.init(), CrystalLog.init(), CoinSeller.init()]);
+  clearCache();
+  await salary.ensureDefaults();
+});
+
+test.after(async () => {
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+
+test("both policy tables are seeded with the client's 15 levels", async () => {
+  await salary.ensureDefaults(); //second run changes nothing
+  const list = await salary.policies();
+  assert.deepEqual(list.map((p) => [p.type, p.levels.length, p.rules.length]), [["live", 15, 4], ["audio", 15, 4]]);
+  const audio = list[1];
+  assert.deepEqual(audio.levels[0], { level: 1, days: 25, hours: 2, target: 20000, hostSalary: 1.7, agencySalary: 0.3, bdSalary: 0.15, totalSalary: 2.15 });
+  assert.equal(audio.levels[14].target, 278528000);
+  assert.equal(audio.levels[14].totalSalary, 35225.6);
+});
+
+test("level: the target and the days with enough hours must both be met", () => {
+  const policy = { levels: salary.DEFAULT_LEVELS };
+  const days = (count, minutes) => Array(count).fill(minutes);
+  assert.equal(salary.levelOf(policy, 85000, days(25, 120)).level.level, 3);
+  assert.equal(salary.levelOf(policy, 85000, days(25, 119)).level, null); //under 2 hours a day
+  assert.equal(salary.levelOf(policy, 85000, days(24, 300)).level, null); //only 24 days
+  //level 5 needs 20 days, level 4 needs 25: 21 days with 400,000 coins is level 5
+  assert.equal(salary.levelOf(policy, 400000, days(21, 150)).level.level, 5);
+  //level 10 needs only 15 days
+  assert.equal(salary.levelOf(policy, 11000000, days(16, 150)).level.level, 10);
+});
+
+test("a month is paid once: host, agency owner and BD get crystals", async () => {
+  const audio = await agencyWithHost("voice");
+  await micDays(audio.hostUser._id, 25, 130);
+  await History.create({ uniqueId: `g${++g}`, type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: audio.owner._id, receiverUserId: audio.hostUser._id, userCoin: 85000, createdAt: at(10) });
+  //October gifts do not count for September
+  await History.create({ uniqueId: `g${++g}`, type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: audio.owner._id, receiverUserId: audio.hostUser._id, userCoin: 999999, createdAt: new Date("2026-10-02T06:30:00.000Z") });
+
+  const live = await agencyWithHost("live");
+  await LiveBroadcastHistory.insertMany(Array.from({ length: 25 }, (_, i) => ({ hostId: live.host._id, duration: "01:10:00", createdAt: at(i + 1) })));
+  //a second broadcast on the same day adds up to over 2 hours
+  await LiveBroadcastHistory.insertMany(Array.from({ length: 25 }, (_, i) => ({ hostId: live.host._id, duration: "00:55:00", createdAt: new Date(at(i + 1).getTime() + 3 * 3600 * 1000) })));
+  await History.create({ uniqueId: `g${++g}`, type: HISTORY_TYPE.GIFT_IN_LIVE, userId: live.owner._id, hostId: live.host._id, userCoin: 25000, createdAt: at(3) });
+
+  const idle = await agencyWithHost("voice");
+  await micDays(idle.hostUser._id, 25, 200); //no gifts: no level
+
+  const view = await salary.preview({ month: MONTH });
+  assert.equal(view.qualified, 2);
+  const row = view.rows.find((x) => String(x.hostId) === String(audio.host._id));
+  assert.deepEqual([row.type, row.level, row.income, row.validDays, row.totalUsd], ["audio", 3, 85000, 25, 8.6]);
+  assert.equal(view.rows.find((x) => String(x.hostId) === String(live.host._id)).level, 1);
+
+  const paid = await salary.settle(MONTH, "admin@test");
+  assert.equal(paid.paid, 2);
+  assert.equal(await crystalsOf(audio.hostUser), Math.round(6.8 * 4800));
+  assert.equal(await crystalsOf(audio.owner), Math.round(1.2 * 4800));
+  assert.equal(await crystalsOf(audio.bd), Math.round(0.6 * 4800));
+  assert.equal(await crystalsOf(live.hostUser), Math.round(1.7 * 4800));
+  assert.equal(await crystalsOf(idle.hostUser), 0);
+
+  const again = await salary.settle(MONTH, "auto");
+  assert.deepEqual([again.paid, again.skipped], [0, 2]);
+  assert.equal(await crystalsOf(audio.hostUser), Math.round(6.8 * 4800));
+
+  const recs = await salary.records({ month: MONTH });
+  assert.equal(recs.total, 2);
+  assert.equal(recs.totalUsd, 8.6 + 2.15);
+  await assert.rejects(salary.settle(salary.monthKey(), "admin"), /only after it ends/);
+
+  const mine = await salary.mine(audio.hostUser._id);
+  assert.equal(mine.isHost, true);
+  assert.deepEqual(mine.history.map((x) => [x.month, x.role, x.usd]), [[MONTH, "host", 6.8]]);
+  const ownerView = await salary.mine(audio.owner._id);
+  assert.deepEqual(ownerView.history.map((x) => [x.role, x.crystals]), [["agency", 5760]]);
+});
+
+test("saving a policy checks the table", async () => {
+  const levels = salary.DEFAULT_LEVELS.slice(0, 3).map((l) => ({ ...l }));
+  levels[2].target = 100; //lower than level 2
+  await assert.rejects(salary.savePolicy("audio", { levels, rules: ["a"] }), /must be higher than level 2/);
+  await assert.rejects(salary.savePolicy("audio", { levels: [{ ...levels[0], hostSalary: "x" }] }), /host salary/);
+  const saved = await salary.savePolicy("live", { title: "Live", levels: [{ days: 20, hours: 1, target: 5000, hostSalary: 1, agencySalary: 0.5, bdSalary: 0.25 }], rules: ["One", "", "Two"] });
+  assert.deepEqual([saved.levels.length, saved.levels[0].level, saved.levels[0].totalSalary, saved.rules], [1, 1, 1.75, ["One", "Two"]]);
+  await salary.savePolicy("live", { levels: salary.DEFAULT_LEVELS, rules: [] });
+});
+
+test("crystals: recharge, withdraw with seller / agent, official withdraw", async () => {
+  const { hostUser: me, owner: agent } = await agencyWithHost("voice");
+  await crystal.credit({ userId: me._id, crystals: 100000, type: "admin", requestId: rid() });
+
+  //Recharge By Salary: 1 crystal = 1 coin by default; the same request twice pays once
+  const req = rid();
+  const rc = await crystal.recharge({ userId: me._id, crystals: 10000, requestId: req });
+  assert.deepEqual([rc.coins, rc.crystals], [10000, 90000]);
+  assert.equal((await crystal.recharge({ userId: me._id, crystals: 10000, requestId: req })).duplicate, true);
+  assert.equal((await User.findById(me._id).lean()).coin, 10000);
+  await assert.rejects(crystal.recharge({ userId: me._id, crystals: 10000000, requestId: rid() }), /enough crystals/);
+  assert.equal(await crystalsOf(me), 90000);
+
+  //My Host Agent: the agency owner
+  const w = await crystal.wallet(me._id);
+  assert.equal(String(w.agent._id), String(agent._id));
+  assert.equal(w.usd, 18.75);
+  const before = await crystalsOf(agent);
+  await crystal.transfer({ userId: me._id, channel: "agent", crystals: 4800, requestId: rid() });
+  assert.equal(await crystalsOf(agent), before + 4800);
+  await assert.rejects(crystal.transfer({ userId: me._id, channel: "agent", crystals: 100, requestId: rid() }), /Minimum is 4,800/);
+
+  //Super Coins Seller: only an active super seller
+  const seller = await user("seller", { displayRoles: ["super_coin_seller"] });
+  await CoinSeller.create({ userId: seller._id, name: "Shop", type: "super" });
+  const normal = await user("normal-seller", { displayRoles: ["coin_seller"] });
+  await assert.rejects(crystal.transfer({ userId: me._id, toUserId: normal._id, channel: "seller", crystals: 5000, requestId: rid() }), /super coins seller/);
+  assert.deepEqual((await crystal.superSellers()).map((s) => s.name), ["seller"]);
+  await crystal.transfer({ userId: me._id, toUserId: seller._id, channel: "seller", crystals: 5000, requestId: rid() });
+  assert.equal(await crystalsOf(seller), 5000);
+  assert.equal(await crystalsOf(me), 90000 - 4800 - 5000);
+
+  //Official Withdraw: payment details required; one pending at a time; declined gives the crystals back
+  const method = await PaymentMethod.create({ name: "UPI", details: ["UPI ID"], isActive: true });
+  await assert.rejects(crystal.withdraw({ userId: me._id, crystals: 48000, paymentMethodId: method._id, paymentDetails: {}, requestId: rid() }), /Enter UPI ID/);
+  await assert.rejects(crystal.withdraw({ userId: me._id, crystals: 1000, paymentMethodId: method._id, paymentDetails: { "UPI ID": "a@b" }, requestId: rid() }), /Minimum is 48,000/);
+  const wd = await crystal.withdraw({ userId: me._id, crystals: 48000, paymentMethodId: method._id, paymentDetails: { "UPI ID": "a@b" }, requestId: rid() });
+  assert.equal(wd.request.usd, 10);
+  await assert.rejects(crystal.withdraw({ userId: me._id, crystals: 48000, paymentMethodId: method._id, paymentDetails: { "UPI ID": "a@b" }, requestId: rid() }), /under review/);
+  const left = await crystalsOf(me);
+  await assert.rejects(crystal.handleWithdraw({ id: wd.request._id, action: "decline" }), /reason/);
+  await crystal.handleWithdraw({ id: wd.request._id, action: "decline", reason: "Wrong UPI", by: "admin" });
+  assert.equal(await crystalsOf(me), left + 48000);
+  await assert.rejects(crystal.handleWithdraw({ id: wd.request._id, action: "pay" }), /already handled/);
+
+  const wd2 = await crystal.withdraw({ userId: me._id, crystals: 48000, paymentMethodId: method._id, paymentDetails: { "UPI ID": "a@b" }, requestId: rid() });
+  await crystal.handleWithdraw({ id: wd2.request._id, action: "pay", by: "admin" });
+  assert.equal((await CrystalWithdraw.findById(wd2.request._id).lean()).status, "paid");
+  assert.equal(await crystalsOf(me), left);
+
+  const logs = await crystal.logs(me._id);
+  assert.deepEqual(logs.slice(0, 3).map((l) => [l.type, l.crystals]), [["withdraw", -48000], ["withdraw_refund", 48000], ["withdraw", -48000]]);
+  const list = await crystal.withdrawList({ status: "paid" });
+  assert.equal(list.total, 1);
+});
+
+test("admin adds and takes crystals by Dream ID", async () => {
+  const u = await user("adjust");
+  const added = await crystal.adjust({ dreamId: u.uniqueId, mode: "add", crystals: 500, note: "bonus" });
+  assert.equal(added.crystals, 500);
+  await assert.rejects(crystal.adjust({ dreamId: u.uniqueId, mode: "subtract", crystals: 600 }), /has only 500/);
+  assert.equal((await crystal.adjust({ dreamId: u.uniqueId, mode: "subtract", crystals: 200 })).crystals, 300);
+  const logs = await crystal.adminLogs({ q: u.uniqueId, type: "admin" });
+  assert.equal(logs.total, 2);
+});

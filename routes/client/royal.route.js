@@ -129,4 +129,16 @@ route.get("/roomReward/tiers", ...guard, GR.roomTiers);
 route.get("/roomReward/achievers", ...guard, GR.roomAchievers);
 route.post("/roomReward/claim", ...guard, GR.roomClaim);
 
+//My Crystals Coin (salary wallet) and host salary
+const SA = require("../../controllers/client/salary.controller");
+route.get("/crystal/wallet", ...guard, SA.wallet);
+route.get("/crystal/sellers", ...guard, SA.sellers);
+route.get("/crystal/logs", ...guard, SA.logs);
+route.get("/crystal/withdraws", ...guard, SA.withdraws);
+route.post("/crystal/recharge", ...guard, SA.recharge);
+route.post("/crystal/transfer", ...guard, SA.transfer);
+route.post("/crystal/withdraw", ...guard, SA.withdraw);
+route.get("/salary/mine", ...guard, SA.mySalary);
+route.get("/salary/policies", ...guard, SA.policies);
+
 module.exports = route;

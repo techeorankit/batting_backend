@@ -59,6 +59,7 @@ const userSchema = new mongoose.Schema(
     //Account login (Dream ID + password, set in the app); never returned by default
     passwordHash: { type: String, default: "", select: false },
     passwordSetAt: { type: Date, default: null },
+    crystals: { type: Number, default: 0, min: 0 }, //salary wallet ("My Crystals Coin"): host / agency / BD salary, withdrawn or recharged as coins
     sellerCoins: { type: Number, default: 0, min: 0 }, //coin seller "Balance" (admin top-ups and Recharge Online; not the wallet)
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 
