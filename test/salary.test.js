@@ -206,3 +206,43 @@ test("admin adds and takes crystals by Dream ID", async () => {
   const logs = await crystal.adminLogs({ q: u.uniqueId, type: "admin" });
   assert.equal(logs.total, 2);
 });
+
+test("Seller Withdraw: sellers holding crystals, paying them, history and received crystals", async () => {
+  const { hostUser: host } = await agencyWithHost("voice");
+  await crystal.credit({ userId: host._id, crystals: 60000, type: "admin", requestId: rid() });
+  const seller = await user("pay-seller", { displayRoles: ["super_coin_seller"] });
+  await CoinSeller.create({ userId: seller._id, name: "Pay Shop", type: "super" });
+  await crystal.transfer({ userId: host._id, toUserId: seller._id, channel: "seller", crystals: 50000, requestId: rid() });
+
+  const view = await crystal.sellerOverview({ q: "pay-seller" });
+  assert.equal(view.total, 1);
+  const row = view.sellers[0];
+  assert.deepEqual([row.sellerName, row.type, row.crystals, row.receivedTotal, row.receivedMonth, row.hosts], ["Pay Shop", "super", 50000, 50000, 50000, 1]);
+
+  //the seller asks in the app: the request is marked as a seller's and shows as pending
+  const method = await PaymentMethod.create({ name: "Bank", details: ["Account"], isActive: true });
+  const asked = await crystal.withdraw({ userId: seller._id, crystals: 48000, paymentMethodId: method._id, paymentDetails: { Account: "123" }, requestId: rid() });
+  assert.equal(asked.request.isSeller, true);
+  assert.equal((await crystal.sellerOverview({ q: "pay-seller" })).sellers[0].pending.crystals, 48000);
+  await crystal.handleWithdraw({ id: asked.request._id, action: "decline", reason: "Use Seller Withdraw", by: "admin" });
+
+  //the admin pays the seller directly
+  await assert.rejects(crystal.sellerPay({ userId: seller._id, crystals: 60000, method: "UPI" }), /has only 50,000/);
+  await assert.rejects(crystal.sellerPay({ userId: seller._id, crystals: 100, method: "" }), /how you paid/);
+  await assert.rejects(crystal.sellerPay({ userId: host._id, crystals: 100, method: "UPI" }), /coin seller/);
+  const paid = await crystal.sellerPay({ userId: seller._id, crystals: 48000, method: "UPI", reference: "UTR123", note: "October", by: "admin@test" });
+  assert.deepEqual([paid.usd, paid.status, paid.source, paid.crystalsLeft], [10, "paid", "admin", 2000]);
+  assert.equal(await crystalsOf(seller), 2000);
+
+  const after = (await crystal.sellerOverview({ q: "pay-seller" })).sellers[0];
+  assert.deepEqual([after.paidCrystals, after.paidUsd, after.pending], [48000, 10, null]);
+
+  const hist = await crystal.sellerHistory({ q: seller.uniqueId });
+  assert.deepEqual(hist.records.map((r) => [r.source, r.status]), [["admin", "paid"], ["app", "declined"]]);
+  assert.deepEqual([hist.totals.paid.usd, hist.totals.declined.n], [10, 1]);
+  assert.equal((await crystal.sellerHistory({ q: seller.uniqueId, source: "admin" })).total, 1);
+  assert.equal((await crystal.sellerHistory({ q: seller.uniqueId, from: "2000-01-01", to: "2000-01-02" })).total, 0);
+
+  const got = await crystal.sellerReceived({ q: seller.uniqueId });
+  assert.deepEqual([got.total, got.crystals, got.records[0].host.name], [1, 50000, host.name]);
+});

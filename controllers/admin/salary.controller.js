@@ -46,6 +46,16 @@ exports.handleWithdraw = action("handleWithdraw", async (req) => {
   await roleSvc.audit(actor(req), `crystal.withdraw.${b.action}`, "CrystalWithdraw", r._id, { crystals: r.crystals, usd: r.usd, reason: r.reason }, req.ip);
   return { __message: b.action === "pay" ? "Marked as paid." : "Declined; the crystals were given back.", data: r };
 });
+//Seller Withdraw: coin sellers holding crystals, paying them, and their history
+exports.sellers = action("sellers", (req) => crystal.sellerOverview(req.query));
+exports.sellerPay = action("sellerPay", async (req) => {
+  const b = req.body || {};
+  const r = await crystal.sellerPay({ userId: b.userId, crystals: b.crystals, method: b.method, reference: b.reference, note: b.note, by: who(req) });
+  await roleSvc.audit(actor(req), "crystal.sellerPay", "CrystalWithdraw", r._id, { seller: r.user.uniqueId, crystals: r.crystals, usd: r.usd, method: r.paymentMethod, reference: r.reference }, req.ip);
+  return { __message: `Paid ${r.user.name} $${r.usd.toFixed(2)} for ${r.crystals.toLocaleString("en-US")} crystals.`, data: r };
+});
+exports.sellerHistory = action("sellerHistory", (req) => crystal.sellerHistory(req.query));
+exports.sellerReceived = action("sellerReceived", (req) => crystal.sellerReceived(req.query));
 exports.logs = action("logs", (req) => crystal.adminLogs(req.query));
 exports.adjust = action("adjust", async (req) => {
   const b = req.body || {};

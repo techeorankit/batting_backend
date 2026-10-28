@@ -20,6 +20,7 @@ const clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001f]/g, " ").trim(
 const oid = (v) => (mongoose.Types.ObjectId.isValid(v) ? new mongoose.Types.ObjectId(String(v)) : null);
 const usdOf = (crystals, rate) => Math.round((crystals / (rate || 4800)) * 100) / 100;
 const userCols = "_id name image uniqueId specialId";
+const SELLER_ROLES = ["coin_seller", "super_coin_seller"];
 const validRequestId = (r) => typeof r === "string" && r.length > 0 && r.length <= 64;
 
 const rates = async () => {
@@ -161,7 +162,8 @@ const withdraw = async ({ userId, crystals, paymentMethodId, paymentDetails, req
   if (await CrystalWithdraw.exists({ userId, status: "pending" })) throw new CrystalError("You already have a withdrawal under review.");
   const out = await debit({ userId, crystals: n, type: "withdraw", requestId, note: `Official withdraw via ${method.name}` });
   if (out.duplicate) return { duplicate: true };
-  const req = await CrystalWithdraw.create({ userId, crystals: n, usd: usdOf(n, r.crystalsPerDollar), paymentMethod: method.name, paymentDetails: details });
+  const isSeller = Boolean(await User.exists({ _id: userId, displayRoles: { $in: SELLER_ROLES } }));
+  const req = await CrystalWithdraw.create({ userId, crystals: n, usd: usdOf(n, r.crystalsPerDollar), paymentMethod: method.name, paymentDetails: details, isSeller });
   return { duplicate: false, crystals: out.crystals, request: req.toObject() };
 };
 
@@ -248,8 +250,164 @@ const adminLogs = async ({ q = "", type = "", page = 1, limit = 50 } = {}) => {
   return { total, logs: list.map((x) => ({ ...x, user: byId.get(String(x.userId)) || null, other: byId.get(String(x.otherUserId)) || null })) };
 };
 
+// ───────── Seller Withdraw (admin) ─────────
+
+const IST = 5.5 * 3600 * 1000;
+/** start of the current IST month as a UTC instant */
+const monthStart = () => new Date(Date.parse(`${new Date(Date.now() + IST).toISOString().slice(0, 7)}-01T00:00:00Z`) - IST);
+const sellerUsers = () => User.find({ displayRoles: { $in: SELLER_ROLES } }).select(`${userCols} crystals displayRoles isBlock`).lean();
+const dayStart = (v) => (v && /^\d{4}-\d{2}-\d{2}/.test(String(v)) ? new Date(Date.parse(`${String(v).slice(0, 10)}T00:00:00Z`) - IST) : null);
+/** IST days from / to (both included) */
+const range = (from, to) => {
+  const a = dayStart(from);
+  const b = dayStart(to);
+  return a || b ? { createdAt: { ...(a ? { $gte: a } : {}), ...(b ? { $lt: new Date(b.getTime() + 24 * 3600 * 1000) } : {}) } } : {};
+};
+const cents = (n) => Math.round((n || 0) * 100) / 100;
+
+/**
+ * Seller Withdraw: every coin seller with the crystals they hold (received from hosts who withdrew with them), what they
+ * received this month / in total, what was paid to them, and their pending Official Withdraw request.
+ */
+const sellerOverview = async ({ q = "", page = 1, limit = 50 } = {}) => {
+  const term = clean(q, 40).toLowerCase();
+  const users = await sellerUsers();
+  const r = await rates();
+  const ids = users.map((u) => u._id);
+  const [licences, received, paid, pending, paidMonth] = await Promise.all([
+    CoinSeller.find({ userId: { $in: ids } }).select("userId name whatsapp isActive").lean(),
+    CrystalLog.aggregate([
+      { $match: { userId: { $in: ids }, type: "transfer_in", channel: "seller" } },
+      { $group: { _id: "$userId", total: { $sum: "$crystals" }, month: { $sum: { $cond: [{ $gte: ["$createdAt", monthStart()] }, "$crystals", 0] } }, hosts: { $addToSet: "$otherUserId" } } },
+    ]),
+    CrystalWithdraw.aggregate([{ $match: { userId: { $in: ids }, status: "paid" } }, { $group: { _id: "$userId", crystals: { $sum: "$crystals" }, usd: { $sum: "$usd" }, last: { $max: "$handledAt" } } }]),
+    CrystalWithdraw.find({ userId: { $in: ids }, status: "pending" }).select("_id userId crystals usd paymentMethod paymentDetails createdAt").lean(),
+    CrystalWithdraw.aggregate([{ $match: { userId: { $in: ids }, status: "paid", handledAt: { $gte: monthStart() } } }, { $group: { _id: null, usd: { $sum: "$usd" } } }]),
+  ]);
+  const by = (list, key = "_id") => new Map(list.map((x) => [String(x[key]), x]));
+  const lic = by(licences, "userId");
+  const rec = by(received);
+  const pay = by(paid);
+  const pend = by(pending, "userId");
+  let rows = users.map((u) => {
+    const k = String(u._id);
+    return {
+      user: { _id: u._id, name: u.name, image: u.image, uniqueId: u.uniqueId, specialId: u.specialId, isBlock: u.isBlock },
+      sellerName: lic.get(k)?.name || "",
+      whatsapp: lic.get(k)?.whatsapp || "",
+      type: (u.displayRoles || []).includes("super_coin_seller") ? "super" : "normal",
+      isActive: lic.get(k)?.isActive !== false,
+      crystals: u.crystals || 0,
+      usd: usdOf(u.crystals || 0, r.crystalsPerDollar),
+      receivedTotal: rec.get(k)?.total || 0,
+      receivedMonth: rec.get(k)?.month || 0,
+      hosts: (rec.get(k)?.hosts || []).length,
+      paidCrystals: pay.get(k)?.crystals || 0,
+      paidUsd: cents(pay.get(k)?.usd),
+      lastPaidAt: pay.get(k)?.last || null,
+      pending: pend.get(k) || null,
+    };
+  });
+  const held = rows.reduce((t, x) => t + x.crystals, 0);
+  if (term) rows = rows.filter((x) => [x.user.name, x.user.uniqueId, x.user.specialId, x.sellerName].some((v) => String(v || "").toLowerCase().includes(term)));
+  //pending requests first, then the most crystals
+  rows.sort((a, b) => Number(Boolean(b.pending)) - Number(Boolean(a.pending)) || b.crystals - a.crystals);
+  const { skip, limit: l } = pageOf(page, limit);
+  return {
+    crystalsPerDollar: r.crystalsPerDollar,
+    summary: {
+      sellers: users.length,
+      crystals: held,
+      usd: usdOf(held, r.crystalsPerDollar),
+      pending: pending.length,
+      pendingUsd: cents(pending.reduce((t, x) => t + x.usd, 0)),
+      paidMonthUsd: cents(paidMonth[0]?.usd),
+    },
+    total: rows.length,
+    sellers: rows.slice(skip, skip + l),
+  };
+};
+
+/** admin pays a seller for their crystals: the crystals are taken and the payment is recorded as paid */
+const sellerPay = async ({ userId, crystals, method, reference = "", note = "", by = "" }) => {
+  const id = oid(userId);
+  const seller = id && (await User.findOne({ _id: id, displayRoles: { $in: SELLER_ROLES } }).select(`${userCols} crystals`).lean());
+  if (!seller) throw new CrystalError("Choose a coin seller.");
+  const n = amountOf(crystals);
+  if (n > (seller.crystals || 0)) throw new CrystalError(`${seller.name} has only ${(seller.crystals || 0).toLocaleString("en-US")} crystals.`);
+  const how = clean(method, 40);
+  if (!how) throw new CrystalError("Enter how you paid (UPI, bank, cash).");
+  const r = await rates();
+  const docId = new mongoose.Types.ObjectId();
+  const out = await debit({ userId: seller._id, crystals: n, type: "withdraw", requestId: `seller-withdraw:${docId}`, channel: "seller", note: `Seller withdraw paid by the official team via ${how}` });
+  const doc = await CrystalWithdraw.create({
+    _id: docId,
+    userId: seller._id,
+    crystals: n,
+    usd: usdOf(n, r.crystalsPerDollar),
+    paymentMethod: how,
+    reference: clean(reference, 80),
+    reason: clean(note, 200),
+    status: "paid",
+    source: "admin",
+    isSeller: true,
+    handledBy: by,
+    handledAt: new Date(),
+  });
+  return { ...doc.toObject(), user: seller, crystalsLeft: out.crystals };
+};
+
+/** Seller Withdraw History: every withdraw of a seller (paid from the admin panel or requested in the app) */
+const sellerHistory = async ({ q = "", status = "", source = "", from = "", to = "", page = 1, limit = 50 } = {}) => {
+  const sellerIds = (await sellerUsers()).map((u) => u._id);
+  const filter = { $or: [{ isSeller: true }, { userId: { $in: sellerIds } }], ...range(from, to) };
+  if (["pending", "paid", "declined"].includes(status)) filter.status = status;
+  if (source === "admin") filter.source = "admin";
+  if (source === "app") filter.source = { $ne: "admin" };
+  if (clean(q, 30)) filter.userId = (await findUser(q).catch(() => ({ _id: null })))._id;
+  const { skip, limit: l } = pageOf(page, limit);
+  const [total, list, sums] = await Promise.all([
+    CrystalWithdraw.countDocuments(filter),
+    CrystalWithdraw.find(filter).sort({ createdAt: -1 }).skip(skip).limit(l).lean(),
+    CrystalWithdraw.aggregate([{ $match: filter }, { $group: { _id: "$status", n: { $sum: 1 }, crystals: { $sum: "$crystals" }, usd: { $sum: "$usd" } } }]),
+  ]);
+  const users = await User.find({ _id: { $in: list.map((x) => x.userId) } }).select(`${userCols} crystals`).lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  return {
+    total,
+    totals: Object.fromEntries(sums.map((x) => [x._id, { n: x.n, crystals: x.crystals, usd: cents(x.usd) }])),
+    records: list.map((x) => ({ ...x, source: x.source || "app", user: byId.get(String(x.userId)) || null })),
+  };
+};
+
+/** crystals sellers received from hosts (Withdraw With Super Coins Seller in the app) */
+const sellerReceived = async ({ q = "", from = "", to = "", page = 1, limit = 50 } = {}) => {
+  const filter = { type: "transfer_in", channel: "seller", ...range(from, to) };
+  if (clean(q, 30)) filter.userId = (await findUser(q).catch(() => ({ _id: null })))._id;
+  const { skip, limit: l } = pageOf(page, limit);
+  const [total, list, sum, r] = await Promise.all([
+    CrystalLog.countDocuments(filter),
+    CrystalLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(l).lean(),
+    CrystalLog.aggregate([{ $match: filter }, { $group: { _id: null, crystals: { $sum: "$crystals" } } }]),
+    rates(),
+  ]);
+  const users = await User.find({ _id: { $in: list.flatMap((x) => [x.userId, x.otherUserId]).filter(Boolean) } }).select(userCols).lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  const crystalsSum = sum[0]?.crystals || 0;
+  return {
+    total,
+    crystals: crystalsSum,
+    usd: usdOf(crystalsSum, r.crystalsPerDollar),
+    records: list.map((x) => ({ _id: x._id, crystals: x.crystals, usd: usdOf(x.crystals, r.crystalsPerDollar), seller: byId.get(String(x.userId)) || null, host: byId.get(String(x.otherUserId)) || null, createdAt: x.createdAt })),
+  };
+};
+
 module.exports = {
   CrystalError,
+  sellerOverview,
+  sellerPay,
+  sellerHistory,
+  sellerReceived,
   credit,
   debit,
   rates,
