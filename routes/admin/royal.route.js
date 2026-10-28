@@ -152,6 +152,13 @@ const verify = [checkPermission(MODULES.VERIFY), access];
 route.get("/verify/list", ...verify, VF.list);
 route.get("/verify/counts", ...verify, VF.counts);
 route.patch("/verify", ...verify, VF.set);
+//Ranking rewards: top 3 prizes per board and period
+const RR = require("../../controllers/admin/rankReward.controller");
+const ranks = [checkPermission(MODULES.MALL), access];
+route.get("/rankReward/overview", ...ranks, RR.overview);
+route.get("/rankReward", ...ranks, RR.settings);
+route.patch("/rankReward", ...ranks, RR.save);
+route.get("/rankReward/results", ...ranks, RR.results);
 //User Salary: policies, host salary, crystals
 const SA = require("../../controllers/admin/salary.controller");
 const salary = [checkPermission(MODULES.SALARY), access];

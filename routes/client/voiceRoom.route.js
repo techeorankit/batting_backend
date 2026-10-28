@@ -28,6 +28,7 @@ route.post("/startLive", ...guard, VoiceRoomController.startLive);
 route.get("/voiceRoomGifts", ...guard, VoiceRoomController.voiceRoomGifts);
 route.get("/voiceRanking", ...guard, VoiceRoomController.voiceRanking);
 route.get("/rankings", ...guard, VoiceRoomController.rankings);
+route.get("/rankReward", ...guard, require("../../controllers/client/rankReward.controller").page);
 route.get("/roleCatalogue", ...guard, VoiceRoomController.roleCatalogue);
 
 //room extras: themes, stickers, images, contribution, user management, invites, lucky bags

@@ -26,6 +26,9 @@ const periodStart = (period, now = new Date()) => {
   return moment(now).tz(TZ).startOf(unit).toDate();
 };
 
+//since: the start of the current period (a Date), or a finished period { from, to }
+const span = (since) => (since instanceof Date ? { $gte: since } : { $gte: since.from, $lt: since.to });
+
 const usersById = async (ids) => {
   const users = await User.find({ _id: { $in: ids }, isBlock: false }).select(FIELDS).lean();
   return new Map(users.map((u) => [String(u._id), u]));
@@ -48,13 +51,13 @@ const sumBy = (match, groupField, sumExpr, limit) =>
   History.aggregate([{ $match: match }, { $group: { _id: groupField, score: { $sum: sumExpr } } }, { $match: { _id: { $ne: null } } }, { $sort: { score: -1 } }, { $limit: limit * 2 }]);
 
 //coins spent on gifts anywhere in the app
-const rich = async (since, limit) => rowsFor(await sumBy({ type: { $in: GIFT_TYPES }, createdAt: { $gte: since } }, "$userId", "$userCoin", limit), limit);
+const rich = async (since, limit) => rowsFor(await sumBy({ type: { $in: GIFT_TYPES }, createdAt: span(since) }, "$userId", "$userCoin", limit), limit);
 
 //gift value received: other users in rooms (receiverUserId) and hosts (their linked user account)
 const charm = async (since, limit) => {
   const [toUsers, toHosts] = await Promise.all([
-    sumBy({ type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, receiverUserId: { $ne: null }, createdAt: { $gte: since } }, "$receiverUserId", "$userCoin", limit * 3),
-    sumBy({ type: { $in: GIFT_TYPES }, hostId: { $ne: null }, receiverUserId: null, createdAt: { $gte: since } }, "$hostId", "$userCoin", limit * 3),
+    sumBy({ type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, receiverUserId: { $ne: null }, createdAt: span(since) }, "$receiverUserId", "$userCoin", limit * 3),
+    sumBy({ type: { $in: GIFT_TYPES }, hostId: { $ne: null }, receiverUserId: null, createdAt: span(since) }, "$hostId", "$userCoin", limit * 3),
   ]);
   const hosts = await Host.find({ _id: { $in: toHosts.map((h) => h._id) }, userId: { $ne: null } }).select("_id userId").lean();
   const hostUser = new Map(hosts.map((h) => [String(h._id), String(h.userId)]));
@@ -70,7 +73,7 @@ const charm = async (since, limit) => {
 
 //party rooms and lives by gift value received
 const room = async (since, limit) => {
-  const scores = await sumBy({ type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, voiceRoomId: { $ne: null }, createdAt: { $gte: since } }, "$voiceRoomId", "$userCoin", limit);
+  const scores = await sumBy({ type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, voiceRoomId: { $ne: null }, createdAt: span(since) }, "$voiceRoomId", "$userCoin", limit);
   const rooms = await VoiceRoom.find({ _id: { $in: scores.map((s) => s._id) }, isSuspended: false }).select("_id roomId name coverImage ownerId mode isActive").populate("ownerId", FIELDS).lean();
   const byId = new Map(rooms.map((r) => [String(r._id), r]));
   const rows = [];
@@ -88,7 +91,7 @@ const room = async (since, limit) => {
 const lucky = async (since, limit) =>
   rowsFor(
     await History.aggregate([
-      { $match: { type: HISTORY_TYPE.LUCKY_WHEEL, createdAt: { $gte: since } } },
+      { $match: { type: HISTORY_TYPE.LUCKY_WHEEL, createdAt: span(since) } },
       { $group: { _id: "$userId", score: { $max: "$userCoin" } } },
       { $sort: { score: -1 } },
       { $limit: limit * 2 },
@@ -107,11 +110,11 @@ const luckyStars = async (since) => {
 };
 
 //total coins won in games (roll of honour)
-const play = async (since, limit) => rowsFor(await sumBy({ type: HISTORY_TYPE.LUCKY_WHEEL, createdAt: { $gte: since } }, "$userId", "$userCoin", limit), limit);
+const play = async (since, limit) => rowsFor(await sumBy({ type: HISTORY_TYPE.LUCKY_WHEEL, createdAt: span(since) }, "$userId", "$userCoin", limit), limit);
 
 //coins recharged (amounts are not sent to the app)
 const recharge = async (since, limit) =>
-  (await rowsFor(await sumBy({ type: HISTORY_TYPE.COIN_PLAN_PURCHASE, createdAt: { $gte: since } }, "$userId", "$userCoin", limit), limit)).map(({ score, ...row }) => row);
+  (await rowsFor(await sumBy({ type: HISTORY_TYPE.COIN_PLAN_PURCHASE, createdAt: span(since) }, "$userId", "$userCoin", limit), limit)).map(({ score, ...row }) => row);
 
 //nobles by rank of title, then wealth
 const noble = async (limit) => {
@@ -164,6 +167,32 @@ const board = async ({ type, period = "daily", limit = 50 }) => {
   return value;
 };
 
+/** start and end of the period before the current one */
+const previousRange = (period, now = new Date()) => {
+  const unit = period === "monthly" ? "month" : period === "weekly" ? "isoWeek" : "day";
+  const to = moment(now).tz(TZ).startOf(unit);
+  return { from: to.clone().subtract(1, unit === "isoWeek" ? "week" : unit).toDate(), to: to.toDate() };
+};
+/** when the current period ends */
+const periodEnd = (period, now = new Date()) => {
+  const unit = period === "monthly" ? "month" : period === "weekly" ? "isoWeek" : "day";
+  return moment(now).tz(TZ).startOf(unit).add(1, unit === "isoWeek" ? "week" : unit).toDate();
+};
+//boards that have periods (and so rewards)
+const PERIOD_TYPES = ["lucky", "rich", "charm", "room", "play", "recharge"];
+
+/** the top of a finished period (rewards, Honorary Titles) */
+const topOfRange = async ({ type, from, to, limit = 3 }) => {
+  if (!PERIOD_TYPES.includes(type)) throw new RankingError("This ranking has no periods.");
+  const range = { from, to };
+  if (type === "rich") return rich(range, limit);
+  if (type === "charm") return charm(range, limit);
+  if (type === "room") return room(range, limit);
+  if (type === "lucky") return lucky(range, limit);
+  if (type === "play") return play(range, limit);
+  return recharge(range, limit);
+};
+
 const clearCache = () => cache.clear();
 
-module.exports = { RankingError, TYPES, PERIODS, periodStart, board, clearCache };
+module.exports = { RankingError, TYPES, PERIODS, PERIOD_TYPES, periodStart, previousRange, periodEnd, topOfRange, board, clearCache };
