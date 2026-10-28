@@ -111,7 +111,7 @@ const savePolicy = async (type, body = {}) => {
 
 const settings = async () => {
   const c = await getConfig();
-  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, salaryAutoPay: c.salaryAutoPay !== false };
+  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false };
 };
 
 const saveSettings = async (body = {}) => {
@@ -120,6 +120,9 @@ const saveSettings = async (body = {}) => {
   if (body.coinsPerCrystal !== undefined) set.coinsPerCrystal = num(body.coinsPerCrystal, "Coins per crystal", { max: 1000 });
   if (body.minCrystalWithdraw !== undefined) set.minCrystalWithdraw = Math.round(num(body.minCrystalWithdraw, "Official withdraw minimum", { min: 1 }));
   if (body.minCrystalTransfer !== undefined) set.minCrystalTransfer = Math.round(num(body.minCrystalTransfer, "Transfer minimum", { min: 1 }));
+  if (body.minCrystalRecharge !== undefined) set.minCrystalRecharge = Math.round(num(body.minCrystalRecharge, "Recharge minimum", { min: 1 }));
+  if (body.crystalWithdrawFromDay !== undefined) set.crystalWithdrawFromDay = Math.round(num(body.crystalWithdrawFromDay, "Withdraw opens on day", { min: 1, max: 28 }));
+  if (body.crystalWithdrawTips !== undefined) set.crystalWithdrawTips = String(body.crystalWithdrawTips).replace(/[\u0000-\u0009\u000b-\u001f]/g, " ").trim().slice(0, 2000);
   if (body.salaryAutoPay !== undefined) set.salaryAutoPay = body.salaryAutoPay === true || body.salaryAutoPay === "true";
   await require("./royalConfig").updateConfig(set);
   return settings();

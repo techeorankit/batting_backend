@@ -133,6 +133,8 @@ route.post("/roomReward/claim", ...guard, GR.roomClaim);
 const SA = require("../../controllers/client/salary.controller");
 route.get("/crystal/wallet", ...guard, SA.wallet);
 route.get("/crystal/sellers", ...guard, SA.sellers);
+route.get("/crystal/seller", ...guard, SA.seller);
+route.get("/crystal/agency", ...guard, SA.agency);
 route.get("/crystal/logs", ...guard, SA.logs);
 route.get("/crystal/withdraws", ...guard, SA.withdraws);
 route.post("/crystal/recharge", ...guard, SA.recharge);

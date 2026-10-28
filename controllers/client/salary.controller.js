@@ -17,6 +17,9 @@ const fmt = (n) => Number(n || 0).toLocaleString("en-US");
 //My Crystals Coin: balance, rates, my host agent, payment methods
 exports.wallet = handle("wallet", (req) => crystal.wallet(me(req)));
 exports.sellers = handle("sellers", () => crystal.superSellers());
+//the super coins seller / agency typed by ID on the withdraw screens
+exports.seller = handle("seller", (req) => crystal.sellerById(req.query.id));
+exports.agency = handle("agency", (req) => crystal.agencyLookup(me(req), req.query.id));
 exports.logs = handle("logs", (req) => crystal.logs(me(req), { page: req.query.start, limit: req.query.limit }));
 exports.withdraws = handle("withdraws", (req) => crystal.myWithdraws(me(req)));
 
@@ -27,13 +30,13 @@ exports.recharge = handle("recharge", async (req) => {
 
 exports.transfer = handle("transfer", async (req) => {
   const b = req.body || {};
-  const r = await crystal.transfer({ userId: me(req), toUserId: b.toUserId, channel: b.channel, crystals: b.crystals, requestId: b.requestId });
+  const r = await crystal.transfer({ userId: me(req), toUserId: b.toUserId, toId: b.toId, agencyId: b.agencyId, channel: b.channel, crystals: b.crystals, requestId: b.requestId });
   return { __message: r.duplicate ? "Already done." : `${fmt(b.crystals)} crystals sent to ${r.to.name}.`, data: r };
 });
 
 exports.withdraw = handle("withdraw", async (req) => {
   const b = req.body || {};
-  const r = await crystal.withdraw({ userId: me(req), crystals: b.crystals, paymentMethodId: b.paymentMethodId, paymentDetails: b.paymentDetails, requestId: b.requestId });
+  const r = await crystal.withdraw({ userId: me(req), crystals: b.crystals, paymentMethodId: b.paymentMethodId, paymentDetails: b.paymentDetails, billing: b.billing, requestId: b.requestId });
   return { __message: r.duplicate ? "Already done." : "Your withdrawal request is under review.", data: r };
 });
 

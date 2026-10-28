@@ -50,6 +50,9 @@ const royalConfigSchema = new mongoose.Schema(
     coinsPerCrystal: { type: Number, min: 0, default: 1 }, //Recharge By Salary: coins for one crystal
     minCrystalWithdraw: { type: Number, min: 1, default: 48000 }, //Official Withdraw minimum
     minCrystalTransfer: { type: Number, min: 1, default: 4800 }, //withdraw with a super coin seller / my host agent
+    minCrystalRecharge: { type: Number, min: 1, default: 49000 }, //Recharge By Salary minimum
+    crystalWithdrawFromDay: { type: Number, min: 1, max: 28, default: 1 }, //Official Withdraw opens on this day of the month (India time)
+    crystalWithdrawTips: { type: String, trim: true, default: "The staff will complete the withdrawal review within 3 working days.\nTransfer fees are paid by the user.\nTips: The final interpretation of this feature belongs to the official platform." }, //Kind tips on the Official Withdraw screen
     salaryAutoPay: { type: Boolean, default: true }, //settle last month automatically on the 1st (India time)
     cpInviteCoins: { type: Number, min: 0, default: 0 },
 

@@ -24,7 +24,7 @@ const CoinSeller = require("../models/coinSeller.model");
 const PaymentMethod = require("../models/paymentMethod.model");
 const salary = require("../util/salary.service");
 const crystal = require("../util/crystal.service");
-const { clearCache } = require("../util/royalConfig");
+const { clearCache, updateConfig } = require("../util/royalConfig");
 const { HISTORY_TYPE } = require("../types/constant");
 
 let n = 0;
@@ -145,7 +145,9 @@ test("crystals: recharge, withdraw with seller / agent, official withdraw", asyn
   const { hostUser: me, owner: agent } = await agencyWithHost("voice");
   await crystal.credit({ userId: me._id, crystals: 100000, type: "admin", requestId: rid() });
 
-  //Recharge By Salary: 1 crystal = 1 coin by default; the same request twice pays once
+  //Recharge By Salary: 1 crystal = 1 coin by default; the same request twice pays once; admin minimum
+  await assert.rejects(crystal.recharge({ userId: me._id, crystals: 10000, requestId: rid() }), /Minimum 49,000/);
+  await updateConfig({ minCrystalRecharge: 10000 });
   const req = rid();
   const rc = await crystal.recharge({ userId: me._id, crystals: 10000, requestId: req });
   assert.deepEqual([rc.coins, rc.crystals], [10000, 90000]);
@@ -245,4 +247,47 @@ test("Seller Withdraw: sellers holding crystals, paying them, history and receiv
 
   const got = await crystal.sellerReceived({ q: seller.uniqueId });
   assert.deepEqual([got.total, got.crystals, got.records[0].host.name], [1, 50000, host.name]);
+});
+
+test("withdraw screens: seller by ID, own agency by ID, billing message, opening day", async () => {
+  const { hostUser: me, owner, agency } = await agencyWithHost("voice");
+  await crystal.credit({ userId: me._id, crystals: 200000, type: "admin", requestId: rid() });
+  const fam = await Family.findOne({ agencyId: agency._id }).lean();
+
+  //super coins seller typed by Dream ID
+  const seller = await user("id-seller", { displayRoles: ["super_coin_seller"] });
+  await CoinSeller.create({ userId: seller._id, name: "ID Shop", type: "super" });
+  assert.equal((await crystal.sellerById(seller.uniqueId)).name, "id-seller");
+  await assert.rejects(crystal.sellerById(owner.uniqueId), /No super coins seller/);
+  await crystal.transfer({ userId: me._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
+  assert.equal(await crystalsOf(seller), 5000);
+
+  //My host agency typed by agency ID: only the user's own agency
+  const w = await crystal.wallet(me._id);
+  assert.deepEqual([w.agency.id, w.agency.owner.name, w.minRecharge], [fam.familyId, owner.name, 10000]);
+  const other = await agencyWithHost("live");
+  const otherFam = await Family.findOne({ agencyId: other.agency._id }).lean();
+  const look = await crystal.agencyLookup(me._id, otherFam.familyId);
+  assert.equal(look.isMine, false);
+  assert.equal((await crystal.agencyLookup(me._id, agency.agencyCode)).isMine, true);
+  await assert.rejects(crystal.transfer({ userId: me._id, agencyId: otherFam.familyId, channel: "agent", crystals: 5000, requestId: rid() }), new RegExp(`Your agency ID is ${fam.familyId}`));
+  await assert.rejects(crystal.transfer({ userId: me._id, agencyId: "000000", channel: "agent", crystals: 5000, requestId: rid() }), /No agency with this ID/);
+  const before = await crystalsOf(owner);
+  await crystal.transfer({ userId: me._id, agencyId: fam.familyId, channel: "agent", crystals: 6000, requestId: rid() });
+  assert.equal(await crystalsOf(owner), before + 6000);
+  await User.updateOne({ _id: owner._id }, { $set: { familyId: fam._id } }); //the owner is in their own agency
+  await assert.rejects(crystal.transfer({ userId: owner._id, agencyId: fam.familyId, channel: "agent", crystals: 5000, requestId: rid() }), /own this agency/);
+
+  //Official Withdraw with a billing message
+  await assert.rejects(crystal.withdraw({ userId: me._id, crystals: 48000, billing: "  ", requestId: rid() }), /payment information/);
+  const wd = await crystal.withdraw({ userId: me._id, crystals: 48000, billing: "UPI: me@upi\nName: Me", requestId: rid() });
+  assert.deepEqual([wd.request.paymentMethod, wd.request.paymentDetails["Billing message"]], ["Billing message", "UPI: me@upi\nName: Me"]);
+  await crystal.handleWithdraw({ id: wd.request._id, action: "pay", by: "admin" });
+
+  //withdraw opens on a day of the month set by the admin
+  await updateConfig({ crystalWithdrawFromDay: 28 });
+  const today = new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDate();
+  if (today < 28) await assert.rejects(crystal.withdraw({ userId: me._id, crystals: 48000, billing: "UPI: me@upi", requestId: rid() }), /from the 28th/);
+  assert.equal((await crystal.wallet(me._id)).canWithdrawToday, today >= 28);
+  await updateConfig({ crystalWithdrawFromDay: 1 });
 });

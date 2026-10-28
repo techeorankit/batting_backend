@@ -25,8 +25,19 @@ const validRequestId = (r) => typeof r === "string" && r.length > 0 && r.length 
 
 const rates = async () => {
   const c = await getConfig();
-  return { crystalsPerDollar: c.crystalsPerDollar || 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, minWithdraw: c.minCrystalWithdraw || 48000, minTransfer: c.minCrystalTransfer || 4800 };
+  return {
+    crystalsPerDollar: c.crystalsPerDollar || 4800,
+    coinsPerCrystal: c.coinsPerCrystal ?? 1,
+    minWithdraw: c.minCrystalWithdraw || 48000,
+    minTransfer: c.minCrystalTransfer || 4800,
+    minRecharge: c.minCrystalRecharge || 1,
+    withdrawFromDay: c.crystalWithdrawFromDay || 1,
+    withdrawTips: c.crystalWithdrawTips || "",
+  };
 };
+
+/** day of the month in India time */
+const istDay = (at = new Date()) => new Date(new Date(at).getTime() + 5.5 * 3600 * 1000).getUTCDate();
 
 const amountOf = (v) => {
   const n = Math.floor(Number(v));
@@ -70,18 +81,76 @@ const debit = async ({ userId, crystals, type, requestId, channel = "", otherUse
 
 // ───────── Who can receive ─────────
 
-/** "My Host Agent": the owner of the host's agency, or of the user's agency (guild) */
-const agentOf = async (userId) => {
+/**
+ * The user's agency: the agency of their host account, or the agency (guild) they joined. id is the public agency ID shown
+ * in the app (guild ID, or the agency code when there is no guild page); the owner is "My Host Agent".
+ */
+const myAgency = async (userId) => {
   const user = await User.findById(userId).select("_id hostId familyId").lean();
   if (!user) return null;
-  let ownerId = null;
+  const agencyCols = "_id name image agencyCode ownerUserId";
+  const familyCols = "_id familyId name image ownerId agencyId";
+  let agency = null;
+  let family = null;
   if (user.hostId) {
     const host = await Host.findOne({ _id: user.hostId, userId: user._id }).select("agencyId").lean();
-    if (host?.agencyId) ownerId = (await Agency.findById(host.agencyId).select("ownerUserId").lean())?.ownerUserId || null;
+    if (host?.agencyId) agency = await Agency.findById(host.agencyId).select(agencyCols).lean();
   }
-  if (!ownerId && user.familyId) ownerId = (await Family.findOne({ _id: user.familyId, isDisbanded: { $ne: true } }).select("ownerId").lean())?.ownerId || null;
-  if (!ownerId || String(ownerId) === String(user._id)) return null;
-  return User.findOne({ _id: ownerId, isBlock: false }).select(userCols).lean();
+  if (agency) family = await Family.findOne({ agencyId: agency._id, isDisbanded: { $ne: true } }).select(familyCols).lean();
+  else if (user.familyId) {
+    family = await Family.findOne({ _id: user.familyId, isDisbanded: { $ne: true } }).select(familyCols).lean();
+    if (family?.agencyId) agency = await Agency.findById(family.agencyId).select(agencyCols).lean();
+  }
+  if (!agency && !family) return null;
+  const ownerId = agency?.ownerUserId || family?.ownerId || null;
+  const owner = ownerId ? await User.findOne({ _id: ownerId, isBlock: false }).select(userCols).lean() : null;
+  return {
+    id: family?.familyId || agency?.agencyCode || "",
+    codes: [family?.familyId, agency?.agencyCode].filter(Boolean).map(String),
+    name: family?.name || agency?.name || "",
+    image: family?.image || agency?.image || "",
+    owner,
+    isOwner: Boolean(ownerId) && String(ownerId) === String(user._id),
+  };
+};
+
+/** "My Host Agent": the owner of the user's agency (not the user themself) */
+const agentOf = async (userId) => {
+  const a = await myAgency(userId);
+  return a && !a.isOwner ? a.owner : null;
+};
+
+/** an agency by the ID typed in the app (guild ID or agency code) */
+const agencyByCode = async (code) => {
+  const id = clean(code, 30);
+  if (!id) return null;
+  const family = await Family.findOne({ familyId: id, isDisbanded: { $ne: true } }).select("familyId name image ownerId agencyId").lean();
+  const agency = family?.agencyId ? await Agency.findById(family.agencyId).select("name image agencyCode ownerUserId").lean() : family ? null : await Agency.findOne({ agencyCode: id }).select("name image agencyCode ownerUserId").lean();
+  if (!family && !agency) return null;
+  const ownerId = agency?.ownerUserId || family?.ownerId || null;
+  return {
+    id: family?.familyId || agency?.agencyCode,
+    name: family?.name || agency?.name || "",
+    image: family?.image || agency?.image || "",
+    owner: ownerId ? await User.findOne({ _id: ownerId }).select(userCols).lean() : null,
+  };
+};
+
+/** app: the agency typed in "Agency ID", and whether it is the user's own */
+const agencyLookup = async (userId, code) => {
+  const found = await agencyByCode(code);
+  if (!found) throw new CrystalError("No agency with this ID.");
+  const mine = await myAgency(userId);
+  return { ...found, isMine: Boolean(mine?.codes.includes(String(found.id))) };
+};
+
+/** a super coins seller by Dream ID */
+const sellerById = async (dreamId) => {
+  const id = clean(dreamId, 30);
+  if (!id) throw new CrystalError("Enter the super coins seller ID.");
+  const seller = (await superSellers()).find((s) => s.uniqueId === id || (s.specialId && s.specialId === id));
+  if (!seller) throw new CrystalError("No super coins seller with this ID.");
+  return seller;
 };
 
 /** super coin sellers with an active licence */
@@ -95,21 +164,31 @@ const superSellers = async () => {
 // ───────── App ─────────
 
 const wallet = async (userId) => {
-  const [user, r, agent, methods, pending] = await Promise.all([
+  const [user, r, agency, methods, pending] = await Promise.all([
     User.findById(userId).select("crystals").lean(),
     rates(),
-    agentOf(userId),
+    myAgency(userId),
     PaymentMethod.find({ isActive: true }).sort({ createdAt: 1 }).select("_id name image details").lean(),
     CrystalWithdraw.findOne({ userId, status: "pending" }).select("_id crystals usd paymentMethod createdAt").lean(),
   ]);
   const crystals = user?.crystals || 0;
-  return { crystals, usd: usdOf(crystals, r.crystalsPerDollar), ...r, agent, paymentMethods: methods, pendingWithdraw: pending };
+  return {
+    crystals,
+    usd: usdOf(crystals, r.crystalsPerDollar),
+    ...r,
+    canWithdrawToday: istDay() >= r.withdrawFromDay,
+    agent: agency && !agency.isOwner ? agency.owner : null,
+    agency: agency ? { id: agency.id, name: agency.name, image: agency.image, owner: agency.owner, isOwner: agency.isOwner } : null,
+    paymentMethods: methods,
+    pendingWithdraw: pending,
+  };
 };
 
 const recharge = async ({ userId, crystals, requestId }) => {
   if (!validRequestId(requestId)) throw new CrystalError("requestId is required.");
   const n = amountOf(crystals);
   const r = await rates();
+  if (n < r.minRecharge) throw new CrystalError(`Minimum ${r.minRecharge.toLocaleString("en-US")} crystals.`);
   const coins = Math.floor(n * r.coinsPerCrystal);
   if (coins <= 0) throw new CrystalError("Recharge By Salary is turned off.");
   const out = await debit({ userId, crystals: n, type: "recharge", requestId, coins, note: `${n} crystals to ${coins} coins` });
@@ -118,52 +197,75 @@ const recharge = async ({ userId, crystals, requestId }) => {
   return { duplicate: false, crystals: out.crystals, coins, coin: c.coin };
 };
 
-/** Withdraw With Super Coins Seller (channel seller) or With My Host Agent (channel agent): the crystals go to them */
-const transfer = async ({ userId, toUserId, channel, crystals, requestId }) => {
+/**
+ * Withdraw With Super Coins Seller (channel seller: the seller's ID, toId) or With My Host Agency (channel agent: the agency ID,
+ * which must be the user's own agency). The crystals go to the seller / the agency owner, who pays the user.
+ */
+const transfer = async ({ userId, toUserId, toId, agencyId, channel, crystals, requestId }) => {
   if (!validRequestId(requestId)) throw new CrystalError("requestId is required.");
   if (!["seller", "agent"].includes(channel)) throw new CrystalError("Choose who to withdraw with.");
-  const n = amountOf(crystals);
-  const r = await rates();
-  if (n < r.minTransfer) throw new CrystalError(`Minimum is ${r.minTransfer.toLocaleString("en-US")} crystals.`);
   let to;
   if (channel === "agent") {
-    to = await agentOf(userId);
-    if (!to) throw new CrystalError("You don't have a host agent.");
+    const mine = await myAgency(userId);
+    if (!mine) throw new CrystalError("You are not in an agency.");
+    const typed = clean(agencyId, 30);
+    if (typed && !mine.codes.includes(typed)) {
+      if (!(await agencyByCode(typed))) throw new CrystalError("No agency with this ID.");
+      throw new CrystalError(`This is not your agency. Your agency ID is ${mine.id}.`);
+    }
+    if (mine.isOwner) throw new CrystalError("You own this agency.");
+    if (!mine.owner) throw new CrystalError("Your agency has no owner yet.");
+    to = mine.owner;
+  } else if (toId !== undefined && toId !== null && toId !== "") {
+    to = await sellerById(toId);
   } else {
     const id = oid(toUserId);
     to = id && (await superSellers()).find((s) => String(s._id) === String(id));
-    if (!to) throw new CrystalError("Choose a super coins seller.");
+    if (!to) throw new CrystalError("Enter the super coins seller ID.");
   }
   if (String(to._id) === String(userId)) throw new CrystalError("You cannot withdraw to yourself.");
+  const n = amountOf(crystals);
+  const r = await rates();
+  if (n < r.minTransfer) throw new CrystalError(`Minimum is ${r.minTransfer.toLocaleString("en-US")} crystals.`);
   const me = await User.findById(userId).select(userCols).lean();
-  const label = channel === "agent" ? "host agent" : "super coins seller";
+  const label = channel === "agent" ? "host agency" : "super coins seller";
   const out = await debit({ userId, crystals: n, type: "transfer_out", requestId, channel, otherUserId: to._id, note: `Withdraw with ${label} ${to.name} (${to.specialId || to.uniqueId})` });
   if (out.duplicate) return { duplicate: true };
   await credit({ userId: to._id, crystals: n, type: "transfer_in", requestId: `${requestId}:in`, channel, otherUserId: userId, note: `From ${me?.name || ""} (${me?.specialId || me?.uniqueId || ""})` });
   return { duplicate: false, crystals: out.crystals, to, usd: usdOf(n, r.crystalsPerDollar) };
 };
 
-/** Official Withdraw: the crystals are held until the admin pays or declines */
-const withdraw = async ({ userId, crystals, paymentMethodId, paymentDetails, requestId }) => {
+/** Official Withdraw: a payment method with its details, or a free billing message ("your payment information") */
+const withdraw = async ({ userId, crystals, paymentMethodId, paymentDetails, billing, requestId }) => {
   if (!validRequestId(requestId)) throw new CrystalError("requestId is required.");
   const n = amountOf(crystals);
   const r = await rates();
+  if (istDay() < r.withdrawFromDay) throw new CrystalError(`Withdrawals can be made from the ${r.withdrawFromDay}th of each month.`);
   if (n < r.minWithdraw) throw new CrystalError(`Minimum is ${r.minWithdraw.toLocaleString("en-US")} crystals.`);
-  const method = oid(paymentMethodId) && (await PaymentMethod.findOne({ _id: paymentMethodId, isActive: true }).lean());
-  if (!method) throw new CrystalError("Choose a payment method.");
+  let methodName;
   const details = {};
-  const given = paymentDetails && typeof paymentDetails === "object" ? paymentDetails : {};
-  for (const field of method.details || []) {
-    const key = clean(field, 60);
-    const value = clean(given[key], 200);
-    if (!value) throw new CrystalError(`Enter ${key}.`);
-    details[key] = value;
+  if (paymentMethodId) {
+    const method = oid(paymentMethodId) && (await PaymentMethod.findOne({ _id: paymentMethodId, isActive: true }).lean());
+    if (!method) throw new CrystalError("Choose a payment method.");
+    const given = paymentDetails && typeof paymentDetails === "object" ? paymentDetails : {};
+    for (const field of method.details || []) {
+      const key = clean(field, 60);
+      const value = clean(given[key], 200);
+      if (!value) throw new CrystalError(`Enter ${key}.`);
+      details[key] = value;
+    }
+    methodName = method.name;
+  } else {
+    const text = String(billing ?? "").replace(/[\u0000-\u0009\u000b-\u001f]/g, " ").trim().slice(0, 500);
+    if (text.length < 5) throw new CrystalError("Please enter your payment information.");
+    details["Billing message"] = text;
+    methodName = "Billing message";
   }
   if (await CrystalWithdraw.exists({ userId, status: "pending" })) throw new CrystalError("You already have a withdrawal under review.");
-  const out = await debit({ userId, crystals: n, type: "withdraw", requestId, note: `Official withdraw via ${method.name}` });
+  const out = await debit({ userId, crystals: n, type: "withdraw", requestId, note: `Official withdraw (${methodName})` });
   if (out.duplicate) return { duplicate: true };
   const isSeller = Boolean(await User.exists({ _id: userId, displayRoles: { $in: SELLER_ROLES } }));
-  const req = await CrystalWithdraw.create({ userId, crystals: n, usd: usdOf(n, r.crystalsPerDollar), paymentMethod: method.name, paymentDetails: details, isSeller });
+  const req = await CrystalWithdraw.create({ userId, crystals: n, usd: usdOf(n, r.crystalsPerDollar), paymentMethod: methodName, paymentDetails: details, isSeller });
   return { duplicate: false, crystals: out.crystals, request: req.toObject() };
 };
 
@@ -412,6 +514,9 @@ module.exports = {
   debit,
   rates,
   agentOf,
+  myAgency,
+  agencyLookup,
+  sellerById,
   superSellers,
   wallet,
   recharge,
