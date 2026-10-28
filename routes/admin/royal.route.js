@@ -28,6 +28,7 @@ route.get("/storeItem/list", checkPermission(MODULES.MALL), access, C.storeItem.
 route.post("/storeItem/create", checkPermission(MODULES.MALL), access, art, C.storeItem.create);
 route.patch("/storeItem/update", checkPermission(MODULES.MALL), access, art, C.storeItem.update);
 route.delete("/storeItem/delete", checkPermission(MODULES.MALL), access, C.storeItem.remove);
+route.patch("/storeItem/give", checkPermission(MODULES.MALL), access, C.giveStoreItem);
 //Special ID: IDs sold in the Mall, give / take back
 const SID = require("../../controllers/admin/specialId.controller");
 const mall = [checkPermission(MODULES.MALL), access];
@@ -51,6 +52,13 @@ route.patch("/medal/update", checkPermission(MODULES.MEDAL), access, art, C.meda
 route.delete("/medal/delete", checkPermission(MODULES.MEDAL), access, C.medal.remove);
 route.post("/medal/award", checkPermission(MODULES.MEDAL), access, C.awardMedal);
 route.post("/medal/revoke", checkPermission(MODULES.MEDAL), access, C.revokeMedal);
+//Medal Center: medals per tab, holders, one user's medals, give / take by Dream ID
+const MA = require("../../controllers/admin/medalAdmin.controller");
+route.get("/medalCenter/medals", checkPermission(MODULES.MEDAL), access, MA.medals);
+route.get("/medalCenter/holders", checkPermission(MODULES.MEDAL), access, MA.holders);
+route.get("/medalCenter/user", checkPermission(MODULES.MEDAL), access, MA.user);
+route.patch("/medalCenter/give", checkPermission(MODULES.MEDAL), access, MA.give);
+route.patch("/medalCenter/take", checkPermission(MODULES.MEDAL), access, MA.take);
 
 //Official notices (Messages tab)
 //App banners (Party tab carousel)

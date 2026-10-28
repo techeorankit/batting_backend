@@ -42,7 +42,7 @@ const wrap = (name, fn) => async (req, res) => {
  * Generic catalogue CRUD for Mall items, membership tiers and medals.
  * fields: body fields copied on create/update; files: upload field names stored as paths.
  */
-const crud = ({ Model, name, auditTarget, fields, files, listFilter, sort }) => ({
+const crud = ({ Model, name, auditTarget, fields, files, listFilter, sort, afterSave }) => ({
   list: wrap(`${name}.list`, async (req, res) => {
     const filter = listFilter ? listFilter(req.query) : {};
     const { start, limit } = page(req.query);
@@ -55,7 +55,8 @@ const crud = ({ Model, name, auditTarget, fields, files, listFilter, sort }) => 
     for (const f of files) if (fileOf(req, f)) doc[f] = fileOf(req, f);
     const created = await Model.create(doc);
     await roleSvc.audit(roleSvc.actorOf(req), `${auditTarget}.create`, auditTarget, created._id, { name: created.name }, req.ip);
-    return res.status(200).json({ status: true, message: `${name} created.`, data: created });
+    const extra = afterSave ? await afterSave(req, created) : "";
+    return res.status(200).json({ status: true, message: `${name} created.${extra}`, data: created });
   }),
   update: wrap(`${name}.update`, async (req, res) => {
     const id = req.query.id;
@@ -73,7 +74,8 @@ const crud = ({ Model, name, auditTarget, fields, files, listFilter, sort }) => 
     }
     const updated = await Model.findByIdAndUpdate(id, { $set: set }, { new: true, runValidators: true });
     await roleSvc.audit(roleSvc.actorOf(req), `${auditTarget}.update`, auditTarget, updated._id, { changed: Object.keys(set) }, req.ip);
-    return res.status(200).json({ status: true, message: `${name} updated.`, data: updated });
+    const extra = afterSave ? await afterSave(req, updated) : "";
+    return res.status(200).json({ status: true, message: `${name} updated.${extra}`, data: updated });
   }),
   //soft delete: catalogue rows are referenced by purchases, so they are deactivated, not removed
   remove: wrap(`${name}.remove`, async (req, res) => {
@@ -97,6 +99,33 @@ exports.storeItem = crud({
   files: ["image", "animation"],
   listFilter: (q) => (q.category && STORE_CATEGORIES.includes(q.category) ? { category: q.category } : {}),
   sort: { category: 1, sort: 1, price: 1 },
+  //"Send to user": the item also goes to that Dream ID's bag (free); a failure here keeps the saved item and says why
+  afterSave: async (req, item) => {
+    const dreamId = String(req.body?.giveTo || "").trim();
+    if (!dreamId) return "";
+    const mallGive = require("../../util/mallGive.service");
+    try {
+      const r = await mallGive.give({ itemId: item._id, dreamId, days: req.body?.giveDays });
+      await roleSvc.audit(roleSvc.actorOf(req), "StoreItem.give", "User", r.user._id, { item: item.name, category: item.category, expiresAt: r.expiresAt }, req.ip);
+      return ` Sent to ${r.user.name} (${r.user.uniqueId}) until ${r.expiresAt.toISOString().slice(0, 10)}${r.equipped ? ", now worn" : ""}.`;
+    } catch (error) {
+      if (error instanceof mallGive.MallGiveError) return ` Not sent: ${error.message}`;
+      throw error;
+    }
+  },
+});
+
+//send an existing Mall item to a user
+exports.giveStoreItem = wrap("giveStoreItem", async (req, res) => {
+  const mallGive = require("../../util/mallGive.service");
+  try {
+    const r = await mallGive.give({ itemId: req.body?.itemId, dreamId: req.body?.dreamId, days: req.body?.days });
+    await roleSvc.audit(roleSvc.actorOf(req), "StoreItem.give", "User", r.user._id, { item: r.item.name, category: r.item.category, expiresAt: r.expiresAt }, req.ip);
+    return res.status(200).json({ status: true, message: `${r.item.name} sent to ${r.user.name} until ${r.expiresAt.toISOString().slice(0, 10)}${r.equipped ? ", now worn" : ""}.`, data: r });
+  } catch (error) {
+    if (error instanceof mallGive.MallGiveError) return fail(res, error.message);
+    throw error;
+  }
 });
 
 exports.membershipTier = crud({
