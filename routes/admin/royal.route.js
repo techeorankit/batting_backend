@@ -84,6 +84,15 @@ route.post("/guild/create", ...guild, art, G.createGuild);
 route.patch("/guild/revise", ...guild, art, G.reviseGuild);
 route.delete("/guild/delete", ...guild, G.deleteGuild);
 route.patch("/guild/block", ...guild, G.setBlock);
+//agency levels, EXP rate, rules, and EXP of one agency
+const FL = require("../../controllers/admin/familyLevel.controller");
+route.get("/familyLevel/list", ...guild, FL.levels);
+route.post("/familyLevel", ...guild, art, FL.createLevel);
+route.patch("/familyLevel", ...guild, art, FL.updateLevel);
+route.delete("/familyLevel", ...guild, FL.deleteLevel);
+route.get("/familyLevel/settings", ...guild, FL.settings);
+route.patch("/familyLevel/settings", ...guild, FL.saveSettings);
+route.patch("/guild/exp", ...guild, FL.adjustExp);
 route.get("/guild/members", ...guild, G.members);
 route.post("/guild/member/add", ...guild, G.addMember);
 route.patch("/guild/member/role", ...guild, G.setRole);

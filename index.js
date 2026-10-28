@@ -82,6 +82,7 @@ async function startServer() {
 
   //first start: default nobility/SVIP plans and medals (all editable in the admin panel)
   require("./util/royalDefaults")().catch((error) => console.error("royal defaults failed:", error?.message));
+  require("./util/familyLevel.service").ensureDefaults().catch((error) => console.error("agency levels failed:", error?.message));
 
   //weekly CP rewards: defaults once, then settle every Monday 00:10 IST (and now, if a week was missed)
   const cpRank = require("./util/cpRank.service");

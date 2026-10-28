@@ -42,6 +42,8 @@ const royalConfigSchema = new mongoose.Schema(
     minExchangeDiamonds: { type: Number, min: 1, default: 100 },
 
     familyCreateCoins: { type: Number, min: 0, default: 0 },
+    familyExpPerCoin: { type: Number, min: 0, max: 1000, default: 1 }, //agency EXP per gift coin a member sends in rooms
+    familyRules: { type: String, trim: true, default: "" }, //Rules shown on the agency list
     cpInviteCoins: { type: Number, min: 0, default: 0 },
 
     //Owner contact screen

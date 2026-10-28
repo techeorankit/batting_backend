@@ -10,6 +10,8 @@ const familySchema = new mongoose.Schema(
     memberCount: { type: Number, default: 1 },
     maxMembers: { type: Number, default: 20 },
     contribution: { type: Number, default: 0 }, //coins members gifted in voice rooms (family ranking)
+    exp: { type: Number, default: 0, min: 0 }, //level EXP: members' gift coins x the EXP rate, plus admin changes
+    familyType: { type: String, enum: ["voice", "live"], default: "voice" }, //shown as Type: Voice / Live
     isDisbanded: { type: Boolean, default: false },
     //agency opened by a BD in the app (BD Center): the family is that agency's page in the app
     agencyId: { type: mongoose.Schema.Types.ObjectId, ref: "Agency", default: null },
@@ -21,5 +23,6 @@ const familySchema = new mongoose.Schema(
 familySchema.index({ isDisbanded: 1, memberCount: -1 });
 familySchema.index({ isDisbanded: 1, createdAt: -1 });
 familySchema.index({ isDisbanded: 1, contribution: -1 });
+familySchema.index({ isDisbanded: 1, exp: -1 });
 
 module.exports = mongoose.model("Family", familySchema);

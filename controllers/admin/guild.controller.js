@@ -27,7 +27,7 @@ exports.guilds = action("guilds", (req) => svc.guilds(req.query || {}));
 
 exports.createGuild = action("createGuild", async (req) => {
   const b = req.body || {};
-  const g = await svc.createGuild({ actor: actor(req), ownerDream: b.ownerDream, name: b.name, announcement: b.announcement, image: imageOf(req), maxMembers: b.maxMembers });
+  const g = await svc.createGuild({ actor: actor(req), ownerDream: b.ownerDream, name: b.name, announcement: b.announcement, image: imageOf(req), maxMembers: b.maxMembers, familyType: b.familyType });
   await roleSvc.audit(actor(req), "guild.create", "Family", g._id, { name: g.name, guildId: g.familyId }, req.ip);
   return { __message: `Guild "${g.name}" created (ID ${g.familyId}).`, data: g };
 });

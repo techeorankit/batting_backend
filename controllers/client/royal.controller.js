@@ -103,7 +103,7 @@ exports.familyMine = handle("familyMine", async (req) => {
   return m ? familySvc.detail({ familyId: m.familyId, viewerId: me(req) }) : null;
 });
 exports.familyCreate = handle("familyCreate", (req) =>
-  familySvc.create({ userId: me(req), name: req.body?.name, announcement: req.body?.announcement, image: filePath(req.file), requestId: req.body?.requestId }),
+  familySvc.create({ userId: me(req), name: req.body?.name, announcement: req.body?.announcement, image: filePath(req.file), requestId: req.body?.requestId, familyType: req.body?.familyType }),
 );
 exports.familyApply = handle("familyApply", async (req) => {
   await familySvc.apply({ userId: me(req), familyId: req.body?.familyId });
@@ -114,7 +114,12 @@ exports.familyDecide = handle("familyDecide", (req) => familySvc.decide({ userId
 exports.familyLeave = handle("familyLeave", (req) => familySvc.leave({ userId: me(req) }));
 exports.familyKick = handle("familyKick", (req) => familySvc.kick({ userId: me(req), memberUserId: req.body?.userId }));
 exports.familySetAdmin = handle("familySetAdmin", (req) => familySvc.setAdmin({ userId: me(req), memberUserId: req.body?.userId, isAdmin: req.body?.isAdmin === true }));
-exports.familyUpdate = handle("familyUpdate", (req) => familySvc.update({ userId: me(req), name: req.body?.name, announcement: req.body?.announcement, image: filePath(req.file) }));
+exports.familyUpdate = handle("familyUpdate", (req) => familySvc.update({ userId: me(req), name: req.body?.name, announcement: req.body?.announcement, image: filePath(req.file), familyType: req.body?.familyType }));
+exports.familyMyData = handle("familyMyData", (req) => familySvc.myData({ familyId: req.query.familyId, viewerId: me(req) }));
+exports.familyStars = handle("familyStars", (req) => familySvc.starRanking(req.query.familyId, 100));
+exports.familyRecords = handle("familyRecords", (req) => familySvc.records({ familyId: req.query.familyId, ...page(req.query) }));
+exports.familyRules = handle("familyRules", async () => ({ rules: await familySvc.rules() }));
+exports.familyLevels = handle("familyLevels", async () => (await require("../../util/familyLevel.service").levels()).map((l) => ({ _id: l._id, name: l.name, exp: l.exp, maxMembers: l.maxMembers, badge: l.badge || "", color: l.color || "" })));
 
 // ───────── Official notices ─────────
 exports.announcements = handle("announcements", (req) => {

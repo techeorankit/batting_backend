@@ -63,6 +63,11 @@ route.post("/family/leave", ...guard, C.familyLeave);
 route.post("/family/kick", ...guard, C.familyKick);
 route.post("/family/setAdmin", ...guard, C.familySetAdmin);
 route.patch("/family/update", ...guard, singleImage, C.familyUpdate);
+route.get("/family/myData", ...guard, C.familyMyData);
+route.get("/family/stars", ...guard, C.familyStars);
+route.get("/family/records", ...guard, C.familyRecords);
+route.get("/family/rules", ...guard, C.familyRules);
+route.get("/family/levels", ...guard, C.familyLevels);
 
 //Official notices
 route.get("/announcements", ...guard, C.announcements);

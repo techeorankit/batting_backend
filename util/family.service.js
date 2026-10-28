@@ -5,6 +5,10 @@ const Family = require("../models/family.model");
 const FamilyMember = require("../models/familyMember.model");
 const FamilyApplication = require("../models/familyApplication.model");
 const User = require("../models/user.model");
+const History = require("../models/history.model");
+const VoiceRoom = require("../models/voiceRoom.model");
+const GuildLog = require("../models/guildLog.model");
+const levelSvc = require("./familyLevel.service");
 const coin = require("./coin.service");
 const { HISTORY_TYPE } = require("../types/constant");
 
@@ -31,7 +35,7 @@ const newFamilyId = async () => {
 
 const membershipOf = (userId) => FamilyMember.findOne({ userId }).lean();
 
-const create = async ({ userId, name, announcement, image, requestId }) => {
+const create = async ({ userId, name, announcement, image, requestId, familyType }) => {
   const clean = String(name || "").trim().slice(0, 30);
   if (clean.length < 2) throw new FamilyError("Agency name must have at least 2 characters.");
   if (await membershipOf(userId)) throw new FamilyError("Leave your current agency first.");
@@ -47,7 +51,17 @@ const create = async ({ userId, name, announcement, image, requestId }) => {
     }
   }
 
-  const family = await Family.create({ familyId: await newFamilyId(), name: clean, announcement: String(announcement || "").trim().slice(0, 300), image: image || "", ownerId: userId });
+  const firstLevel = (await levelSvc.levels())[0];
+  const family = await Family.create({
+    familyId: await newFamilyId(),
+    name: clean,
+    announcement: String(announcement || "").trim().slice(0, 300),
+    image: image || "",
+    ownerId: userId,
+    familyType: familyType === "live" ? "live" : "voice",
+    exp: 0,
+    ...(firstLevel ? { maxMembers: firstLevel.maxMembers } : {}),
+  });
   try {
     await FamilyMember.create({ familyId: family._id, userId, role: "owner" });
   } catch (error) {
@@ -59,33 +73,105 @@ const create = async ({ userId, name, announcement, image, requestId }) => {
   return family;
 };
 
-//tab=recommend (most members) | new | rank (contribution)
+//IST week start (Monday 00:00), for the Family Star ranking
+const IST = 5.5 * 3600 * 1000;
+const weekStart = (at = new Date()) => {
+  const d = new Date(new Date(at).getTime() + IST);
+  d.setUTCHours(0, 0, 0, 0);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return new Date(d.getTime() - IST);
+};
+
+/** a family card for the app: owner, level and the EXP bar */
+const withLevel = (f, list) => {
+  const { ownerId, ...rest } = f;
+  return { ...rest, owner: ownerId, familyType: f.familyType || "voice", exp: f.exp || 0, levelInfo: levelSvc.infoOf(f.exp || 0, list) };
+};
+
+//tab=recommend (highest level / EXP first) | new | rank (contribution)
 const list = async ({ tab = "recommend", search = "", start = 1, limit = 20 }) => {
   const filter = { isDisbanded: false };
   const q = String(search || "").trim().slice(0, 30);
   if (q) filter.$or = [{ name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } }, { familyId: q }];
-  const sort = tab === "new" ? { createdAt: -1 } : tab === "rank" ? { contribution: -1 } : { memberCount: -1, contribution: -1 };
-  const rows = await Family.find(filter).sort(sort).skip((start - 1) * limit).limit(limit).populate("ownerId", "_id name image uniqueId").lean();
-  return rows.map(({ ownerId, ...f }) => ({ ...f, owner: ownerId }));
+  const sort = tab === "new" ? { createdAt: -1 } : tab === "rank" ? { contribution: -1 } : { exp: -1, memberCount: -1, createdAt: 1 };
+  const [rows, levels] = await Promise.all([Family.find(filter).sort(sort).skip((start - 1) * limit).limit(limit).populate("ownerId", "_id name image uniqueId specialId").lean(), levelSvc.levels()]);
+  return rows.map((f) => withLevel(f, levels));
+};
+
+/** Family Star: members by the gift coins they sent in rooms since the week started (IST) */
+const starRanking = async (familyId, limit = 50, at = new Date()) => {
+  const memberIds = await FamilyMember.find({ familyId }).distinct("userId");
+  if (!memberIds.length) return [];
+  const rows = await History.aggregate([
+    { $match: { type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: { $in: memberIds }, createdAt: { $gte: weekStart(at) } } },
+    { $group: { _id: "$userId", coins: { $sum: "$userCoin" } } },
+    { $sort: { coins: -1 } },
+    { $limit: limit },
+  ]);
+  const users = await User.find({ _id: { $in: rows.map((r) => r._id) } }).select(MEMBER_FIELDS + " specialId").lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  return rows.filter((r) => byId.has(String(r._id))).map((r, i) => ({ rank: i + 1, user: byId.get(String(r._id)), coins: r.coins }));
 };
 
 const detail = async ({ familyId, viewerId }) => {
   if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
-  const family = await Family.findOne({ _id: familyId, isDisbanded: false }).populate("ownerId", "_id name image uniqueId").lean();
+  const family = await Family.findOne({ _id: familyId, isDisbanded: false }).populate("ownerId", "_id name image uniqueId specialId").lean();
   if (!family) throw new FamilyError("Agency not found.");
-  const [members, me, pending] = await Promise.all([
-    FamilyMember.find({ familyId }).sort({ role: 1, createdAt: 1 }).populate("userId", MEMBER_FIELDS).lean(),
+  const [members, me, pending, levels, stars] = await Promise.all([
+    FamilyMember.find({ familyId }).sort({ role: 1, createdAt: 1 }).populate("userId", MEMBER_FIELDS + " specialId").lean(),
     FamilyMember.findOne({ familyId, userId: viewerId }).lean(),
     FamilyApplication.exists({ familyId, userId: viewerId, status: "pending" }),
+    levelSvc.levels(),
+    starRanking(family._id, 3),
   ]);
-  const { ownerId, ...rest } = family;
+  //the members' own party rooms that are open now
+  const rooms = await VoiceRoom.find({ ownerId: { $in: members.map((m) => m.userId?._id).filter(Boolean) }, isActive: true, isSuspended: { $ne: true }, isHidden: { $ne: true } })
+    .sort({ participantCount: -1 })
+    .limit(10)
+    .select("roomId name coverImage participantCount isPasswordProtected ownerId mode")
+    .populate("ownerId", "_id name image")
+    .lean();
   return {
-    family: { ...rest, owner: ownerId },
+    family: withLevel(family, levels),
     members: members.filter((m) => m.userId).map((m) => ({ user: m.userId, role: m.role, joinedAt: m.createdAt })),
     myRole: me?.role || null,
+    joinedAt: me?.createdAt || null,
     hasPendingApplication: Boolean(pending),
+    stars,
+    rooms: rooms.map(({ ownerId, ...r }) => ({ ...r, owner: ownerId })),
   };
 };
+
+/** My Data: my place in the agency this week and since I joined */
+const myData = async ({ familyId, viewerId, at = new Date() }) => {
+  const me = await FamilyMember.findOne({ familyId, userId: viewerId }).lean();
+  if (!me) throw new FamilyError("Only members have agency data.");
+  const since = me.createdAt || new Date(0);
+  const [week, total, ranking] = await Promise.all([
+    History.aggregate([{ $match: { type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: me.userId, createdAt: { $gte: weekStart(at) } } }, { $group: { _id: null, c: { $sum: "$userCoin" } } }]),
+    History.aggregate([{ $match: { type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: me.userId, createdAt: { $gte: since } } }, { $group: { _id: null, c: { $sum: "$userCoin" } } }]),
+    starRanking(familyId, 1000, at),
+  ]);
+  const rate = Number((await getConfig()).familyExpPerCoin ?? 1);
+  const totalCoins = total[0]?.c || 0;
+  return {
+    role: me.role,
+    joinedAt: me.createdAt,
+    weekCoins: week[0]?.c || 0,
+    totalCoins,
+    expGiven: Math.floor(totalCoins * rate),
+    weekRank: (ranking.find((r) => String(r.user._id) === String(me.userId)) || {}).rank || null,
+  };
+};
+
+/** the agency's record: joins, leaves, roles, edits (newest first) */
+const records = async ({ familyId, start = 1, limit = 30 }) => {
+  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
+  const rows = await GuildLog.find({ familyId }).sort({ createdAt: -1 }).skip((start - 1) * limit).limit(limit).select("type detail userName userUniqueId operatorType operatorName createdAt").lean();
+  return rows;
+};
+
+const rules = async () => (await levelSvc.settings()).rules;
 
 const apply = async ({ userId, familyId }) => {
   if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
@@ -190,20 +276,23 @@ const setAdmin = async ({ userId, memberUserId, isAdmin }) => {
   guildLog({ family: await Family.findById(me.familyId).lean(), users: memberUserId, type: "role", operator: userId, detail: isAdmin ? "member → admin" : "admin → member" });
 };
 
-const update = async ({ userId, name, announcement, image }) => {
+const update = async ({ userId, name, announcement, image, familyType }) => {
   const me = await membershipOf(userId);
   if (!me || me.role === "member") throw new FamilyError("Only the agency owner or admins can do this.");
   const set = {};
   if (name !== undefined && String(name).trim().length >= 2) set.name = String(name).trim().slice(0, 30);
   if (announcement !== undefined) set.announcement = String(announcement).trim().slice(0, 300);
   if (image) set.image = image;
+  if (familyType === "voice" || familyType === "live") set.familyType = familyType;
   await Family.updateOne({ _id: me.familyId }, { $set: set });
 };
 
-//voice-room gifts sent by members raise the family's ranking
+//voice-room gifts sent by members raise the family's ranking and its level EXP
 const addContribution = async (userId, coins) => {
   const me = await membershipOf(userId);
-  if (me && coins > 0) await Family.updateOne({ _id: me.familyId }, { $inc: { contribution: coins } });
+  if (!me || !(coins > 0)) return;
+  await Family.updateOne({ _id: me.familyId }, { $inc: { contribution: coins } });
+  await levelSvc.addGiftExp(me.familyId, coins);
 };
 
 /**
@@ -249,4 +338,4 @@ const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "
   return { family, skipped: memberIds.filter((id) => !inSet.has(String(id)) && String(id) !== String(ownerId)) };
 };
 
-module.exports = { FamilyError, createForAgency, create, list, detail, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };
+module.exports = { FamilyError, createForAgency, create, list, detail, myData, records, rules, starRanking, weekStart, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };

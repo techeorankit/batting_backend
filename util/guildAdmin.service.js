@@ -119,7 +119,7 @@ const guilds = async (q = {}) => {
 
   const agencyIds = merged.filter((r) => r.kind === "agency").map((r) => r._id);
   const [fams, ags, owners, hosts] = await Promise.all([
-    Family.find({ _id: { $in: merged.map((r) => r.familyRef).filter(Boolean) } }).select("image announcement memberCount maxMembers contribution").lean(),
+    Family.find({ _id: { $in: merged.map((r) => r.familyRef).filter(Boolean) } }).select("image announcement memberCount maxMembers contribution exp familyType").lean(),
     Agency.find({ _id: { $in: agencyIds } }).select("-password").lean(),
     User.find({ _id: { $in: merged.map((r) => r.ownerId).filter(Boolean) } }).select(USER_FIELDS).lean(),
     //the Agency page counts approved, real hosts
@@ -127,6 +127,8 @@ const guilds = async (q = {}) => {
   ]);
   const byId = (list) => new Map(list.map((x) => [String(x._id), x]));
   const [famMap, agMap, ownerMap, hostMap] = [byId(fams), byId(ags), byId(owners), byId(hosts)];
+  const levelSvc = require("./familyLevel.service");
+  const levelList = await levelSvc.levels();
   return {
     total: agencyTotal + guildTotal,
     rows: merged.map((r) => {
@@ -145,6 +147,9 @@ const guilds = async (q = {}) => {
         memberCount: f ? f.memberCount : (a?.memberUserIds?.length || 0) + (a?.ownerUserId ? 1 : 0),
         maxMembers: f?.maxMembers || 0,
         level: levelOf(f?.contribution),
+        exp: f?.exp || 0,
+        familyType: f?.familyType || "voice",
+        levelName: f ? levelSvc.infoOf(f.exp || 0, levelList).level?.name || "" : "",
         isBlock: Boolean(a?.isBlock),
         //the Agency page's own fields
         commission: a?.commission || 0,
@@ -171,7 +176,7 @@ const guilds = async (q = {}) => {
  * New guild from the panel: an agency (shown on the Agency page) with its guild page in the app, owned by a user
  * who is in no guild yet. maxMembers is optional (the panel no longer asks for it).
  */
-const createGuild = async ({ actor, ownerDream, name, announcement, image, maxMembers }) => {
+const createGuild = async ({ actor, ownerDream, name, announcement, image, maxMembers, familyType }) => {
   const owner = await findUser(ownerDream);
   if (!owner) throw new GuildError("No user with this Dream ID.");
   const title = clean(name, 30);
@@ -194,7 +199,7 @@ const createGuild = async ({ actor, ownerDream, name, announcement, image, maxMe
   });
   let family = null;
   try {
-    family = await Family.create({ familyId: await newGuildCode(), name: title, announcement: clean(announcement, 300), image: photo, ownerId: owner._id, agencyId: agency._id, maxMembers: max });
+    family = await Family.create({ familyId: await newGuildCode(), name: title, announcement: clean(announcement, 300), image: photo, ownerId: owner._id, agencyId: agency._id, maxMembers: max, familyType: familyType === "live" ? "live" : "voice" });
     await FamilyMember.create({ familyId: family._id, userId: owner._id, role: "owner" });
   } catch (error) {
     if (family) await Family.deleteOne({ _id: family._id });
@@ -203,6 +208,7 @@ const createGuild = async ({ actor, ownerDream, name, announcement, image, maxMe
     throw error;
   }
   await User.updateOne({ _id: owner._id }, { $set: { familyId: family._id } });
+  await require("./familyLevel.service").syncCap(family._id);
   await guildLog({ family, agency, users: owner._id, type: "create", operator: actor, detail: `guild and agency ${agency.agencyCode} created, as owner · Guild information` });
   return { ...family.toObject(), agencyCode: agency.agencyCode };
 };
@@ -249,12 +255,13 @@ const setBlock = async ({ actor, id, isBlock, from = "Guild information" }) => {
 };
 
 //what an edit changed, for the operation record: "name: A → B · commission %: 10 → 15 · photo changed"
-const EDIT_LABELS = { name: "name", image: "photo", announcement: "announcement", maxMembers: "max members", commission: "commission %", countryCode: "country code", mobileNumber: "mobile", whatsapp: "WhatsApp", country: "country", description: "description" };
+const EDIT_LABELS = { name: "name", image: "photo", announcement: "announcement", maxMembers: "max members", familyType: "type", commission: "commission %", countryCode: "country code", mobileNumber: "mobile", whatsapp: "WhatsApp", country: "country", description: "description" };
 const snapshot = (agency, family) => ({
   name: agency?.name ?? family?.name ?? "",
   image: family?.image || agency?.image || "",
   announcement: family?.announcement ?? "",
   maxMembers: family?.maxMembers ?? "",
+  familyType: family?.familyType ?? "",
   commission: agency?.commission ?? "",
   countryCode: agency?.countryCode ?? "",
   mobileNumber: agency?.mobileNumber ?? "",
@@ -297,6 +304,7 @@ const reviseGuild = async ({ actor, id, kind, name, announcement, image, maxMemb
     if (agency) agency.image = image;
   }
   if (family) {
+    if (agencyFields.familyType === "voice" || agencyFields.familyType === "live") family.familyType = agencyFields.familyType;
     if (announcement !== undefined) family.announcement = clean(announcement, 300);
     if (maxMembers !== undefined && String(maxMembers).trim() !== "") {
       const max = parseInt(maxMembers, 10);
