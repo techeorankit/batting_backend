@@ -173,7 +173,7 @@ exports.listVoiceRooms = async (req, res) => {
         .sort(sort)
         .skip((start - 1) * limit)
         .limit(limit)
-        .select("roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId mode liveStartedAt createdAt isPinned isRecommended")
+        .select("roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId mode liveStartedAt createdAt isPinned isRecommended verified")
         .populate("ownerId", svc.USER_PUBLIC_FIELDS)
         .lean(),
       VoiceRoom.countDocuments(filter),

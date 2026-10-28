@@ -129,6 +129,12 @@ route.post("/userLevel/icon", ...levels, levelIcon, UL.icon);
 route.get("/userLevel/user", ...levels, UL.user);
 route.get("/userLevel/top", ...levels, UL.top);
 route.patch("/userLevel/adjust", ...levels, UL.adjust);
+//Official Verify: blue tick of users, rooms and coin sellers
+const VF = require("../../controllers/admin/verify.controller");
+const verify = [checkPermission(MODULES.VERIFY), access];
+route.get("/verify/list", ...verify, VF.list);
+route.get("/verify/counts", ...verify, VF.counts);
+route.patch("/verify", ...verify, VF.set);
 //User Salary: policies, host salary, crystals
 const SA = require("../../controllers/admin/salary.controller");
 const salary = [checkPermission(MODULES.SALARY), access];

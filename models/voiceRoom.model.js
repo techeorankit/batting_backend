@@ -58,6 +58,7 @@ const voiceRoomSchema = new mongoose.Schema(
     //admin Room list: hidden rooms are left out of the app lists, pinned ones come first, recommended next
     isHidden: { type: Boolean, default: false },
     isPinned: { type: Boolean, default: false },
+    verified: { type: require("./verifiedSchema"), default: () => ({}) }, //Official Verify: official room tick
     pinnedAt: { type: Date, default: null },
     isRecommended: { type: Boolean, default: false },
 

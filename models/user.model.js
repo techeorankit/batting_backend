@@ -75,6 +75,7 @@ const userSchema = new mongoose.Schema(
     },
 
     isBlock: { type: Boolean, default: false },
+    verified: { type: require("./verifiedSchema"), default: () => ({}) }, //Official Verify: blue tick by the admin
     isOnline: { type: Boolean, default: false },
     isBusy: { type: Boolean, default: false },
 

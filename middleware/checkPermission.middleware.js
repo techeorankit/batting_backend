@@ -29,6 +29,7 @@ const MODULES = {
   BAN: "Ban",
   BANNER: "Banner",
   SALARY: "Salary",
+  VERIFY: "Official Verify",
 };
 
 /**

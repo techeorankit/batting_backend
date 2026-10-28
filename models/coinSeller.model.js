@@ -17,6 +17,7 @@ const coinSellerSchema = new mongoose.Schema(
     balanceEnabled: { type: Boolean, default: true },
     tradeEnabled: { type: Boolean, default: true },
     createdByType: { type: String, default: "admin" },
+    verified: { type: require("./verifiedSchema"), default: () => ({}) }, //Official Verify: verified coins seller tick
   },
   { timestamps: true, versionKey: false },
 );

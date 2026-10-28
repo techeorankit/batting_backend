@@ -156,9 +156,9 @@ const sellerById = async (dreamId) => {
 /** super coin sellers with an active licence */
 const superSellers = async () => {
   const users = await User.find({ displayRoles: "super_coin_seller", isBlock: false }).sort({ wealth: -1 }).limit(100).select(userCols).lean();
-  const licences = await CoinSeller.find({ userId: { $in: users.map((u) => u._id) } }).select("userId name whatsapp isActive").lean();
+  const licences = await CoinSeller.find({ userId: { $in: users.map((u) => u._id) } }).select("userId name whatsapp isActive verified").lean();
   const byUser = new Map(licences.map((l) => [String(l.userId), l]));
-  return users.filter((u) => byUser.get(String(u._id))?.isActive !== false).map((u) => ({ ...u, sellerName: byUser.get(String(u._id))?.name || "", whatsapp: byUser.get(String(u._id))?.whatsapp || "" }));
+  return users.filter((u) => byUser.get(String(u._id))?.isActive !== false).map((u) => ({ ...u, sellerName: byUser.get(String(u._id))?.name || "", whatsapp: byUser.get(String(u._id))?.whatsapp || "", sellerVerified: Boolean(byUser.get(String(u._id))?.verified?.isVerified) }));
 };
 
 // ───────── App ─────────

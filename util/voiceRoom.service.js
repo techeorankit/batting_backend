@@ -14,7 +14,7 @@ const generateHistoryUniqueId = require("./generateHistoryUniqueId");
 const { VOICE_ROOM_ROLE, HISTORY_TYPE } = require("../types/constant");
 
 const TOKEN_TTL_SECONDS = 24 * 3600;
-const USER_PUBLIC_FIELDS = "_id name image uniqueId specialId gender country countryFlagImage isVip isHost wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName perks";
+const USER_PUBLIC_FIELDS = "_id name image uniqueId specialId gender country countryFlagImage isVip isHost wealth charm displayRoles equipped svipLevel nobilityLevel nobilityName perks verified";
 
 //what other people see of a user in room events (entry effect, vehicle, nameplate, bubble)
 const publicLook = (u) => ({
@@ -110,6 +110,7 @@ const getRoomState = async (roomObjectId) => {
     //picture behind the room: the admin's fixed theme, else the owner's picture / theme, else the default (Chatroom Theme)
     ...(await require("./roomTheme.service").backgroundOf(room).then((b) => ({ backgroundImage: b.image, themeLocked: b.locked }))),
     micMode: room.micMode || "free",
+    verified: room.verified?.isVerified ? { isVerified: true, label: room.verified.label || "Official room" } : null,
     level: roomLevel(room.giftCoins),
     pk: require("./roomExtras.service").pkState(room),
     mutedUserIds: (room.mutedUserIds || []).map(String),
