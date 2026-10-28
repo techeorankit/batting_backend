@@ -106,6 +106,18 @@ route.post("/emoji/text", ...emoji, EM.addText);
 route.post("/emoji/files", ...emoji, emojiFiles, EM.addFiles);
 route.patch("/emoji", ...emoji, EM.updateEmoji);
 route.patch("/emoji/delete", ...emoji, EM.deleteEmojis);
+//Chatroom Theme: party-room backgrounds, the default, and a theme fixed on one room
+const RT = require("../../controllers/admin/roomTheme.controller");
+const themePic = handleUpload(safeUpload({ maxMb: 8 }).fields([{ name: "image", maxCount: 1 }]));
+route.get("/roomTheme/list", ...emoji, RT.library);
+route.post("/roomTheme", ...emoji, themePic, RT.addTheme);
+route.patch("/roomTheme", ...emoji, themePic, RT.updateTheme);
+route.delete("/roomTheme", ...emoji, RT.removeTheme);
+route.patch("/roomTheme/default", ...emoji, RT.setDefault);
+route.patch("/roomTheme/applyDefault", ...emoji, RT.applyDefaultToAll);
+route.get("/roomTheme/rooms", ...emoji, RT.rooms);
+route.patch("/roomTheme/room", ...emoji, themePic, RT.setRoom);
+route.patch("/roomTheme/room/clear", ...emoji, RT.clearRoom);
 //User Salary: policies, host salary, crystals
 const SA = require("../../controllers/admin/salary.controller");
 const salary = [checkPermission(MODULES.SALARY), access];

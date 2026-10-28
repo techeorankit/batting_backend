@@ -48,7 +48,11 @@ const ensureDefaults = async () => {
   console.log(`Default room themes created: ${themes.length}`);
 };
 
-const themes = async () => ((await getConfig()).roomThemes || []).filter((t) => t.isActive !== false).map(({ key, name, image }) => ({ key, name, image }));
+const themes = async () => {
+  const cfg = await getConfig();
+  const def = require("./roomTheme.service").defaultOf(cfg);
+  return (cfg.roomThemes || []).filter((t) => t.isActive !== false).map(({ key, name, image }) => ({ key, name, image, isDefault: key === def?.key }));
+};
 
 let stickerCache = null;
 const stickers = () => {

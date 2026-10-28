@@ -107,8 +107,8 @@ const getRoomState = async (roomObjectId) => {
     coverImage: room.coverImage,
     theme: room.theme,
     themeImage: room.themeImage || "",
-    //picture behind the room: the owner's own upload (theme "custom") or the chosen theme's art
-    backgroundImage: room.theme === "custom" ? room.themeImage || "" : ((await require("./royalConfig").getConfig()).roomThemes || []).find((t) => t.key === room.theme)?.image || "",
+    //picture behind the room: the admin's fixed theme, else the owner's picture / theme, else the default (Chatroom Theme)
+    ...(await require("./roomTheme.service").backgroundOf(room).then((b) => ({ backgroundImage: b.image, themeLocked: b.locked }))),
     micMode: room.micMode || "free",
     level: roomLevel(room.giftCoins),
     pk: require("./roomExtras.service").pkState(room),

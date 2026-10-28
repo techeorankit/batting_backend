@@ -281,6 +281,7 @@ exports.updateVoiceRoom = async (req, res) => {
         room.seatCount = seatCount;
       }
     }
+    if ((theme !== undefined || themeImage !== undefined) && room.adminTheme) return res.status(200).json({ status: false, message: "The official team has set this room's theme." });
     if (themeImage !== undefined) room.themeImage = cleanText(themeImage, 500);
     if (micMode !== undefined) room.micMode = micMode === "apply" ? "apply" : "free";
     if (name !== undefined) room.name = cleanText(name, MAX_TEXT.name) || room.name;
@@ -288,7 +289,7 @@ exports.updateVoiceRoom = async (req, res) => {
     if (welcomeMessage !== undefined) room.welcomeMessage = cleanText(welcomeMessage, MAX_TEXT.welcomeMessage);
     if (coverImage !== undefined) room.coverImage = cleanText(coverImage, 500);
     if (category !== undefined) room.category = cleanText(category, 20) || room.category;
-    if (theme !== undefined) room.theme = cleanText(theme, 20) || room.theme;
+    if (theme !== undefined) room.theme = cleanText(theme, 20); //"" = back to the default theme
 
     if (role === VOICE_ROOM_ROLE.OWNER) {
       if (removePassword) {

@@ -77,6 +77,7 @@ const royalConfigSchema = new mongoose.Schema(
     referralCoins: { type: Number, min: 0, default: 1000 }, //paid to the inviter per new account
     referralWindowDays: { type: Number, min: 1, max: 90, default: 7 }, //how long after sign-up a code can be entered
     roomThemes: { type: [roomThemeSchema], default: [] },
+    defaultRoomTheme: { type: String, default: "" }, //key of every room's background unless the owner / admin picks another
     wheelEnabled: { type: Boolean, default: true },
     wheelDailySpins: { type: Number, min: 0, max: 20, default: 1 },
     wheelPrizes: {

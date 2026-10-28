@@ -23,6 +23,11 @@ const voiceRoomSchema = new mongoose.Schema(
     mutedUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }], //"forbidden": cannot chat in this room
     micMode: { type: String, enum: ["free", "apply"], default: "free" }, //apply: members ask, moderators approve
     themeImage: { type: String, default: "" }, //owner's own background (theme "custom")
+    //Chatroom Theme (admin): a theme key or "custom" (adminThemeImage) fixed on this room; the owner cannot change it
+    adminTheme: { type: String, default: "" },
+    adminThemeImage: { type: String, default: "" },
+    adminThemeBy: { type: String, default: "" },
+    adminThemeAt: { type: Date, default: null },
     //mic PK between two seated users: gifts they receive until endsAt decide the winner
     pk: {
       aUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
@@ -36,7 +41,7 @@ const voiceRoomSchema = new mongoose.Schema(
     announcement: { type: String, trim: true, default: "" },
     welcomeMessage: { type: String, trim: true, default: "" },
     coverImage: { type: String, default: "" },
-    theme: { type: String, default: "royal" },
+    theme: { type: String, default: "" }, //"" = the default theme (Chatroom Theme); a theme key; or "custom" (themeImage)
     category: { type: String, trim: true, lowercase: true, default: "chat" },
     country: { type: String, trim: true, lowercase: true, default: "" },
     language: { type: String, trim: true, lowercase: true, default: "" },
