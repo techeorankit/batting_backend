@@ -184,7 +184,14 @@ exports.signInOrSignUpUser = async (req, res) => {
       user.lastlogin = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
       await user.save();
 
-      return res.status(200).json({ status: true, message: "User logged in.", user: user, signUp: false });
+      //the app reads loginType as a number and fcmToken as text: an account made without a sign-in
+      //provider (e.g. ID + password only) has none, so send 0 / "" instead of null
+      const out = user.toObject();
+      if (typeof out.loginType !== "number") out.loginType = 0;
+      if (out.fcmToken == null) out.fcmToken = "";
+      for (const k of ["name", "image", "lastlogin"]) if (out[k] == null) out[k] = "";
+
+      return res.status(200).json({ status: true, message: "User logged in.", user: out, signUp: false });
     } else {
       console.log("🆕 Registering new user...");
 
