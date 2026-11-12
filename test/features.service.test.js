@@ -471,6 +471,50 @@ test("account login: password set in the app, verified by Dream ID, locked after
   await assert.rejects(pw.verifyLogin({ account: "00000000", password: "whatever1" }), /Wrong ID or password/);
 });
 
+test("account login: the ID as people type it; the admin sets, resets and removes a password", async () => {
+  const pw = require("../util/password.service");
+  const u = await user("AdminPw", { firebaseUid: "fb-uid-admin-pw" });
+  const noUid = await user("NoUid");
+  await User.updateOne({ _id: noUid._id }, { $set: { firebaseUid: "" } });
+  const special = await user("Idol", { firebaseUid: "fb-uid-idol", specialId: "idol" });
+
+  //no password yet: the message says how to get one
+  await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "abc12345" }), /no password yet/);
+  const before = await pw.adminFind(`ID: ${u.uniqueId}`);
+  assert.deepEqual([before.uniqueId, before.hasPassword, before.canLogin], [u.uniqueId, false, true]);
+
+  await assert.rejects(pw.adminSet({ dreamId: u.uniqueId, newPassword: "abc" }), /at least 6/);
+  await assert.rejects(pw.adminSet({ dreamId: "nobody", newPassword: "abc12345" }), /No user with this ID/);
+  await assert.rejects(pw.adminSet({ dreamId: noUid.uniqueId, newPassword: "abc12345" }), /cannot use password login/);
+  const set = await pw.adminSet({ dreamId: ` ${u.uniqueId} `, newPassword: "abc12345" });
+  assert.equal(set.hasPassword, true);
+  assert.equal(JSON.stringify(set).includes("abc12345"), false); //never sent back
+
+  //the ID typed in different ways
+  for (const typed of [u.uniqueId, ` ${u.uniqueId} `, `ID: ${u.uniqueId}`, `id ${u.uniqueId}`]) {
+    assert.deepEqual(await pw.verifyLogin({ account: typed, password: "abc12345" }), { firebaseUid: "fb-uid-admin-pw" });
+  }
+  //a special ID that starts with "id" is not cut
+  await pw.adminSet({ dreamId: "idol", newPassword: "star2026" });
+  assert.deepEqual(await pw.verifyLogin({ account: "idol", password: "star2026" }), { firebaseUid: "fb-uid-idol" });
+  assert.equal((await pw.adminFind("idol")).uniqueId, special.uniqueId);
+
+  //a locked account is unlocked by a reset
+  for (let i = 0; i < 5; i++) await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "wrong" + i }), /Wrong ID or password/);
+  await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "abc12345" }), /Too many wrong passwords/);
+  await pw.adminSet({ dreamId: u.uniqueId, newPassword: "reset777" });
+  assert.deepEqual(await pw.verifyLogin({ account: u.uniqueId, password: "reset777" }), { firebaseUid: "fb-uid-admin-pw" });
+
+  //the user can change it in the app with the admin's password as the current one
+  await pw.setPassword({ userId: u._id, currentPassword: "reset777", newPassword: "mine2026" });
+  assert.deepEqual(await pw.verifyLogin({ account: u.uniqueId, password: "mine2026" }), { firebaseUid: "fb-uid-admin-pw" });
+
+  //removed: ID login stops
+  const cleared = await pw.adminClear({ dreamId: u.uniqueId });
+  assert.equal(cleared.hasPassword, false);
+  await assert.rejects(pw.verifyLogin({ account: u.uniqueId, password: "mine2026" }), /no password yet/);
+});
+
 test("admin BD management: add by Dream ID, switch to leader, list with agencies, remove", async () => {
   const bd = require("../util/bd.service");
   const Agency = require("../models/agency.model");

@@ -159,6 +159,12 @@ route.get("/rankReward/overview", ...ranks, RR.overview);
 route.get("/rankReward", ...ranks, RR.settings);
 route.patch("/rankReward", ...ranks, RR.save);
 route.get("/rankReward/results", ...ranks, RR.results);
+//Account Password: a user's Dream ID + password login (set / reset / remove)
+const AP = require("../../controllers/admin/accountPassword.controller");
+const accountPw = [checkPermission(MODULES.USER), access];
+route.get("/accountPassword", ...accountPw, AP.find);
+route.patch("/accountPassword", ...accountPw, AP.set);
+route.patch("/accountPassword/clear", ...accountPw, AP.clear);
 //Games: settings, odds and reports of the round games
 const GA = require("../../controllers/admin/game.controller");
 const games = [checkPermission(MODULES.GAMES), access];

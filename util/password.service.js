@@ -34,15 +34,28 @@ const checkStrength = (password) => {
 //wrong-password counters per account (kept in memory; a restart clears them)
 const fails = new Map();
 
+/** the ID as people type it: "ID: 1234567", " 1234567 ", "id 1234567" → "1234567" */
+const normalizeId = (account) =>
+  String(account || "")
+    .trim()
+    .replace(/^id(?:\s*[:：.\-]\s*|\s+)/i, "")
+    .trim();
+
+//the ID exactly as typed (trimmed) or without an "ID:" prefix: a special ID such as "idol" stays as it is
+const findByAccount = (typed, fields) => {
+  const ids = [...new Set([String(typed || "").trim(), normalizeId(typed)].filter(Boolean))];
+  return User.findOne({ $or: [{ uniqueId: { $in: ids } }, { specialId: { $in: ids } }] }).select(fields).lean();
+};
+
 /** Verifies Dream ID + password; returns the user's Firebase UID for a custom token. */
 const verifyLogin = async ({ account, password }) => {
-  const id = String(account || "").trim();
+  const id = normalizeId(account);
   if (!id || !password) throw new PasswordError("Enter your ID and password.");
   const key = id.toLowerCase();
   const f = fails.get(key);
   if (f && f.until > Date.now()) throw new PasswordError(`Too many wrong passwords. Try again in ${Math.ceil((f.until - Date.now()) / 60000)} minutes.`);
 
-  const user = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }] }).select("+passwordHash firebaseUid isBlock").lean();
+  const user = await findByAccount(account, "+passwordHash firebaseUid isBlock");
   const ok = user && user.passwordHash && matches(password, user.passwordHash);
   if (!ok) {
     //a finished lock starts a new count; otherwise mistakes add up
@@ -50,7 +63,7 @@ const verifyLogin = async ({ account, password }) => {
     const count = (expired ? 0 : f?.count || 0) + 1;
     fails.set(key, { count, until: count >= MAX_FAILS ? Date.now() + LOCK_MS : 0 });
     //the same answer whether the ID or the password is wrong
-    if (user && !user.passwordHash) throw new PasswordError("This account has no password yet. Log in with Google or Facebook and set one in Profile → Account & Password.");
+    if (user && !user.passwordHash) throw new PasswordError("This ID has no password yet. Log in with Google or Facebook once and set one in Me → Account & Password, or ask support to set it.");
     throw new PasswordError("Wrong ID or password.");
   }
   fails.delete(key);
@@ -75,4 +88,51 @@ const status = async (userId) => {
   return { hasPassword: Boolean(user.passwordHash), accountId: user.specialId || user.uniqueId, passwordSetAt: user.passwordSetAt || null, loginType: user.loginType };
 };
 
-module.exports = { PasswordError, hash, matches, verifyLogin, setPassword, status, MIN_LENGTH };
+// ───────── Admin (Users → Account Password) ─────────
+
+const ADMIN_FIELDS = "+passwordHash name image uniqueId specialId firebaseUid loginType passwordSetAt isBlock";
+
+const adminView = (u) => ({
+  _id: u._id,
+  name: u.name,
+  image: u.image,
+  uniqueId: u.uniqueId,
+  specialId: u.specialId || "",
+  loginType: u.loginType,
+  isBlock: !!u.isBlock,
+  hasPassword: Boolean(u.passwordHash),
+  passwordSetAt: u.passwordSetAt || null,
+  canLogin: Boolean(u.firebaseUid), //password login needs the account's Firebase UID
+});
+
+/** One user's account-login state, found by Dream ID or special ID. */
+const adminFind = async (dreamId) => {
+  const id = normalizeId(dreamId);
+  if (!id) throw new PasswordError("Enter a Dream ID.");
+  const u = await findByAccount(dreamId, ADMIN_FIELDS);
+  if (!u) throw new PasswordError("No user with this ID.");
+  return adminView(u);
+};
+
+/** The admin sets (or resets) a user's login password; the user's wrong-password lock is lifted. */
+const adminSet = async ({ dreamId, newPassword }) => {
+  const id = normalizeId(dreamId);
+  if (!id) throw new PasswordError("Enter a Dream ID.");
+  const u = await findByAccount(dreamId, ADMIN_FIELDS);
+  if (!u) throw new PasswordError("No user with this ID.");
+  if (!u.firebaseUid) throw new PasswordError("This account cannot use password login (no sign-in account linked).");
+  checkStrength(newPassword);
+  const passwordSetAt = new Date();
+  await User.updateOne({ _id: u._id }, { $set: { passwordHash: hash(newPassword), passwordSetAt } });
+  for (const k of [u.uniqueId, u.specialId]) if (k) fails.delete(String(k).toLowerCase());
+  return adminView({ ...u, passwordHash: "set", passwordSetAt });
+};
+
+/** The admin removes a user's password (ID login stops until a new one is set). */
+const adminClear = async ({ dreamId }) => {
+  const u = await adminFind(dreamId);
+  await User.updateOne({ _id: u._id }, { $set: { passwordHash: "", passwordSetAt: null } });
+  return { ...u, hasPassword: false, passwordSetAt: null };
+};
+
+module.exports = { PasswordError, hash, matches, normalizeId, verifyLogin, setPassword, status, adminFind, adminSet, adminClear, MIN_LENGTH };
