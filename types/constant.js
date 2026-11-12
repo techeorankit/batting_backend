@@ -56,6 +56,8 @@ exports.HISTORY_TYPE = {
   GUILD_REWARD: 35, //Guild Reward: host timing task coins / gift box
   CRYSTAL_RECHARGE: 36, //Recharge By Salary: crystals swapped for coins
   RANK_REWARD: 37, //ranking reward (top 3 of a day / week / month)
+  GAME_BET: 38, //round games: coins bet (Food Carnival, Fruit Spin, Turbo Race)
+  GAME_WIN: 39, //round games: coins won
 };
 
 exports.MESSAGE_TYPE = {

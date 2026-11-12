@@ -116,6 +116,7 @@ async function startServer() {
   //Emoji Chatroom: default packs (normal emojis and the bundled animated stickers) on first start
   require("./util/emoji.service").ensureDefaults().catch((error) => console.error("emoji packs failed:", error?.message));
   //Ranking rewards: pay the top 3 of each finished day / week / month (every 5 minutes, once per period)
+  cron.schedule("*/10 * * * * *", () => require("./util/game.service").sweep().catch((error) => console.error("game sweep failed:", error?.message)));
   cron.schedule("*/5 * * * *", () => require("./util/rankReward.service").settleDue().catch((error) => console.error("rank rewards failed:", error?.message)));
   //User Salary: policy tables, and last month paid on the 1st (India time)
   const salarySvc = require("./util/salary.service");

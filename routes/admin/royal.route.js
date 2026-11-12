@@ -159,6 +159,16 @@ route.get("/rankReward/overview", ...ranks, RR.overview);
 route.get("/rankReward", ...ranks, RR.settings);
 route.patch("/rankReward", ...ranks, RR.save);
 route.get("/rankReward/results", ...ranks, RR.results);
+//Games: settings, odds and reports of the round games
+const GA = require("../../controllers/admin/game.controller");
+const games = [checkPermission(MODULES.GAMES), access];
+const gameImage = handleUpload(safeUpload({ maxMb: 4 }).fields([{ name: "image", maxCount: 1 }]));
+route.get("/games", ...games, GA.overview);
+route.patch("/games", ...games, GA.save);
+route.post("/games/image", ...games, gameImage, GA.image);
+route.get("/games/stats", ...games, GA.stats);
+route.get("/games/rounds", ...games, GA.rounds);
+route.get("/games/bets", ...games, GA.bets);
 //User Salary: policies, host salary, crystals
 const SA = require("../../controllers/admin/salary.controller");
 const salary = [checkPermission(MODULES.SALARY), access];
