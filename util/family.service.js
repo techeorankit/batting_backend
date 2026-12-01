@@ -299,7 +299,7 @@ const addContribution = async (userId, coins) => {
  * The app page of an agency a BD opened (BD Center): owner + members join it at once. Members who already
  * belong to another family are left out of it (they stay agency members) and are returned in "skipped".
  */
-const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "" }) => {
+const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "", familyType = "voice" }) => {
   if (await membershipOf(ownerId)) throw new FamilyError("The Agency Owner is already in an agency. They must leave it first.");
   const busy = new Set((await FamilyMember.find({ userId: { $in: memberIds } }).select("userId").lean()).map((m) => String(m.userId)));
   const joining = memberIds.filter((id) => !busy.has(String(id)) && String(id) !== String(ownerId));
@@ -310,6 +310,7 @@ const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "
     ownerId,
     agencyId: agency._id,
     bdUserId,
+    familyType: familyType === "live" ? "live" : "voice",
     memberCount: 1 + joining.length,
     maxMembers: Math.max(20, 1 + joining.length + 20),
   });

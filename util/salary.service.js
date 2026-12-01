@@ -111,13 +111,14 @@ const savePolicy = async (type, body = {}) => {
 
 const settings = async () => {
   const c = await getConfig();
-  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: c.withdrawNeedsAgency !== false };
+  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: c.withdrawNeedsAgency !== false };
 };
 
 const saveSettings = async (body = {}) => {
   const set = {};
   if (body.crystalsPerDollar !== undefined) set.crystalsPerDollar = Math.round(num(body.crystalsPerDollar, "Crystals per dollar", { min: 1, max: 1e7 }));
   if (body.coinsPerCrystal !== undefined) set.coinsPerCrystal = num(body.coinsPerCrystal, "Coins per crystal", { max: 1000 });
+  if (body.sellerCoinsPerCrystal !== undefined) set.sellerCoinsPerCrystal = num(body.sellerCoinsPerCrystal, "Seller coins per crystal", { max: 1000 });
   if (body.minCrystalWithdraw !== undefined) set.minCrystalWithdraw = Math.round(num(body.minCrystalWithdraw, "Official withdraw minimum", { min: 1 }));
   if (body.minCrystalTransfer !== undefined) set.minCrystalTransfer = Math.round(num(body.minCrystalTransfer, "Transfer minimum", { min: 1 }));
   if (body.minCrystalRecharge !== undefined) set.minCrystalRecharge = Math.round(num(body.minCrystalRecharge, "Recharge minimum", { min: 1 }));

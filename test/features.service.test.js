@@ -72,10 +72,10 @@ test("referral: inviter earns once, own code and old accounts are refused", asyn
   assert.equal((await referral.summary(fresh._id)).canApply, false);
 });
 
-test("coin seller: transfers come only from the trade account, exact and idempotent", async () => {
+test("coin seller: sales come from Balance + Trade Account as one pool, exact and idempotent", async () => {
   //a Supplier has no Trade Account; a Super supplier sells from it
   const supplier = await user("Supplier", { tradeCoins: 500, displayRoles: ["coin_seller"] });
-  await assert.rejects(seller.transfer({ userId: supplier._id, targetId: (await user("B0")).uniqueId, amount: 10, source: "trade", requestId: "s0" }), /Only super suppliers/);
+  await assert.rejects(seller.transfer({ userId: supplier._id, targetId: (await user("B0")).uniqueId, amount: 10, source: "trade", requestId: "s0" }), /Not enough coins in your Balance./);
   const normal = await user("Seller", { coin: 500, tradeCoins: 500, displayRoles: ["super_coin_seller"] });
   const superSeller = await user("Super", { coin: 0, tradeCoins: 0, displayRoles: ["super_coin_seller"] });
   const buyer = await user("Buyer");
@@ -88,17 +88,22 @@ test("coin seller: transfers come only from the trade account, exact and idempot
   const again = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 200, requestId: "t1" });
   assert.equal(first.tradeCoins, 300);
   assert.equal(again.duplicate, true);
-  //"Balance" is the seller's own selling account (admin / Recharge Online), never the personal wallet
-  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t2" }), /Not enough coins in your Balance/);
+  //Balance + Trade Account are one pool (never the personal wallet): an empty Balance sells from the Trade Account
+  const fromTrade = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t2" });
+  assert.deepEqual([fromTrade.source, fromTrade.tradeCoins, fromTrade.sellerCoins], ["trade", 250, 0]);
   await seller.adjustAccount({ userId: normal._id, amount: 100, account: "balance", note: "top up" });
   await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 50, source: "balance", requestId: "t3" });
+  //more than the chosen account holds: the rest comes from the other one
+  const split = await seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 100, source: "balance", requestId: "t3b" });
+  assert.deepEqual([split.source, split.taken.balance, split.taken.trade], ["both", 50, 50]);
+  await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 201, source: "trade", requestId: "t3c" }), /Not enough coins in your Trade Account [+] Balance/);
   const after = await User.findById(normal._id).select("coin tradeCoins sellerCoins").lean();
-  assert.deepEqual([after.coin, after.tradeCoins, after.sellerCoins], [500, 300, 50]);
-  assert.equal((await coinsOf(buyer)).coin, 250);
+  assert.deepEqual([after.coin, after.tradeCoins, after.sellerCoins], [500, 200, 0]);
+  assert.equal((await coinsOf(buyer)).coin, 400);
   //only accounts that hold coins are offered
   assert.deepEqual((await seller.info(normal._id)).sources.map((s) => s.key), ["balance", "trade"]);
   const r = await seller.rechargeBalance({ userId: normal._id, coins: 470000, price: 100, paymentGateway: "Razorpay" });
-  assert.equal(r.sellerCoins, 470050);
+  assert.equal(r.sellerCoins, 470000);
   assert.equal((await seller.records({ userId: normal._id, type: "recharge" }))[0].kind, "Recharge Online");
   await assert.rejects(seller.rechargeBalance({ userId: nobody._id, coins: 10 }), /Only active coin sellers/);
 
@@ -111,7 +116,7 @@ test("coin seller: transfers come only from the trade account, exact and idempot
   ]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal((await coinsOf(superSeller)).tradeCoins, 300);
-  assert.equal((await coinsOf(buyer)).coin, 950);
+  assert.equal((await coinsOf(buyer)).coin, 1100);
 
   const out = await seller.records({ userId: superSeller._id, type: "out" });
   assert.equal(out.length, 1);
@@ -137,7 +142,7 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
   //an account the admin switches off disappears and cannot be used
   await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: false } });
   assert.deepEqual((await seller.info(agent._id)).sources.map((s) => s.key), ["balance"]);
-  await assert.rejects(seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "off1" }), /turned off/);
+  await assert.rejects(seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 10, source: "trade", requestId: "off1" }), /Not enough coins in your Balance./);
   await seller.updateLicence({ actor, id: row._id, fields: { tradeEnabled: true } });
 
   //sells from the stock it was given
@@ -409,7 +414,9 @@ test("BD Center: a BD opens an agency with owner + members; the record shows inc
   const m = await Promise.all([1, 2, 3, 4].map((i) => user(`Mem${i}`)));
   const host = await Host.create({ name: "H", userId: m[0]._id, status: 2 });
 
-  const base = { ownerId: owner.uniqueId, ownerNickname: "Royal Family", whatsapp: "+923001234567" };
+  const base = { ownerId: owner.uniqueId, ownerNickname: "Royal Family", whatsapp: "+923001234567", familyType: "live" };
+  //the BD picks Audio or Live, as when a user creates an agency
+  await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, familyType: "", memberIds: m.map((u) => u.uniqueId) }), /Audio or Live/);
   await assert.rejects(bd.createAgencyByBd({ bdUserId: notBd._id, ...base, memberIds: m.map((u) => u.uniqueId) }), /Only BDs/);
   await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: [m[0].uniqueId, m[1].uniqueId] }), /at least 3/);
   await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: `${m[0].uniqueId}\n${m[1].uniqueId}\n99999999` }), /not found: 99999999/);
@@ -424,13 +431,15 @@ test("BD Center: a BD opens an agency with owner + members; the record shows inc
   const fam = await Family.findById(r.family._id).lean();
   assert.equal(String(fam.agencyId), String(agency._id));
   assert.equal(fam.memberCount, 5);
+  assert.equal(fam.familyType, "live");
   assert.equal(String((await User.findById(m[2]._id).lean()).familyId), String(fam._id));
   await assert.rejects(bd.createAgencyByBd({ bdUserId: theBd._id, ...base, memberIds: m.map((u) => u.uniqueId) }), /already in an agency|already owns an agency/);
   //a member already in a family stays out of the new page but joins the agency
   const owner2 = await user("FamOwner2");
   const extra = await Promise.all([1, 2, 3].map((i) => user(`Mem2${i}`)));
   await require("../models/familyMember.model").create({ familyId: fam._id, userId: extra[0]._id, role: "member" });
-  const r2 = await bd.createAgencyByBd({ bdUserId: theBd._id, ownerId: owner2.uniqueId, ownerNickname: "Second", whatsapp: "+923001234568", memberIds: extra.map((u) => u.uniqueId) });
+  const r2 = await bd.createAgencyByBd({ bdUserId: theBd._id, ownerId: owner2.uniqueId, ownerNickname: "Second", whatsapp: "+923001234568", familyType: "voice", memberIds: extra.map((u) => u.uniqueId) });
+  assert.equal((await Family.findById(r2.family._id).lean()).familyType, "voice");
   assert.deepEqual(r2.skipped, [extra[0].uniqueId]);
   assert.equal((await Family.findById(r2.family._id).lean()).memberCount, 3);
 
@@ -438,6 +447,7 @@ test("BD Center: a BD opens an agency with owner + members; the record shows inc
   const rec = await bd.record({ bdUserId: theBd._id });
   const row = rec.agencies.find((a) => String(a._id) === String(agency._id));
   assert.equal(row.income, 900);
+  assert.equal(row.familyType, "live");
   assert.equal(row.members, 4);
   assert.equal(row.agentSalary, 2); //200 coins at 100 coins per $
   assert.equal(rec.totals.newAgencies >= 1, true);
@@ -533,4 +543,39 @@ test("admin BD management: add by Dream ID, switch to leader, list with agencies
   assert.equal((await User.findById(u._id).lean()).displayRoles.some((r) => r === "bd" || r === "bd_leader"), false);
   assert.equal(String((await Agency.findOne({ agencyCode: "AGBD01" }).lean()).bdUserId), String(u._id)); //agencies kept
   await assert.rejects(bd.removeBd({ actor, userId: u._id }), /not a BD/);
+});
+
+test("coin seller: move coins from the seller Balance / Trade Account to the own wallet, once per request, never below zero", async () => {
+  const s = await user("SelfMover", { coin: 50, sellerCoins: 1000, tradeCoins: 400, displayRoles: ["coin_seller"] });
+  const nobody = await user("NotSeller", { coin: 10, sellerCoins: 500 });
+
+  await assert.rejects(seller.toWallet({ userId: nobody._id, amount: 10, requestId: "w0" }), /Only coin sellers/);
+  await assert.rejects(seller.toWallet({ userId: s._id, amount: 0, requestId: "w1" }), /valid quantity/);
+  await assert.rejects(seller.toWallet({ userId: s._id, amount: 1001, requestId: "w2" }), /Not enough coins in your Balance/);
+  //a Supplier has no Trade Account: its coins are never used
+  await assert.rejects(seller.toWallet({ userId: s._id, amount: 1001, source: "trade", requestId: "w3" }), /Not enough coins in your Balance./);
+
+  const first = await seller.toWallet({ userId: s._id, amount: 300, requestId: "w4" });
+  const again = await seller.toWallet({ userId: s._id, amount: 300, requestId: "w4" });
+  assert.deepEqual([first.coins, first.coin, first.sellerCoins, first.tradeCoins], [300, 350, 700, 400]);
+  assert.equal(again.duplicate, true);
+  const fresh = await User.findById(s._id).lean();
+  assert.deepEqual([fresh.coin, fresh.sellerCoins, fresh.rechargedCoins || 0], [350, 700, 0], "moved once, not counted as a recharge");
+
+  //not a sale: the sales list and the 24 h total stay empty; the wallet list shows it
+  assert.equal((await seller.records({ userId: s._id, type: "out" })).length, 0);
+  const moves = await seller.records({ userId: s._id, type: "wallet" });
+  assert.deepEqual(moves.map((m) => [m.coins, m.kind, m.source]), [[300, "To my wallet", "balance"]]);
+  assert.equal((await seller.info(s._id)).last24h.coins, 0);
+
+  //a super supplier can also move from the Trade Account
+  const sup = await user("SuperMover", { coin: 0, tradeCoins: 200, displayRoles: ["super_coin_seller"] });
+  const t = await seller.toWallet({ userId: sup._id, amount: 200, source: "trade", requestId: "w5" });
+  assert.deepEqual([t.coin, t.tradeCoins], [200, 0]);
+  //one pool: more than the Trade Account holds takes the rest from the Balance
+  await seller.adjustAccount({ userId: sup._id, amount: 300, account: "balance" });
+  await seller.adjustTrade({ userId: sup._id, amount: 100 });
+  const both = await seller.toWallet({ userId: sup._id, amount: 250, source: "trade", requestId: "w6" });
+  assert.deepEqual([both.source, both.taken.trade, both.taken.balance, both.coin, both.tradeCoins, both.sellerCoins], ["both", 100, 150, 450, 0, 150]);
+  assert.equal((await seller.records({ userId: sup._id, type: "wallet" }))[0].source, "both");
 });

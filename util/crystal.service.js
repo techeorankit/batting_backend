@@ -10,6 +10,7 @@ const CoinSeller = require("../models/coinSeller.model");
 const CrystalLog = require("../models/crystalLog.model");
 const CrystalWithdraw = require("../models/crystalWithdraw.model");
 const PaymentMethod = require("../models/paymentMethod.model");
+const SellerCrystalRequest = require("../models/sellerCrystalRequest.model");
 const coin = require("./coin.service");
 const { getConfig } = require("./royalConfig");
 const { HISTORY_TYPE } = require("../types/constant");
@@ -28,6 +29,7 @@ const rates = async () => {
   return {
     crystalsPerDollar: c.crystalsPerDollar || 4800,
     coinsPerCrystal: c.coinsPerCrystal ?? 1,
+    sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1,
     minWithdraw: c.minCrystalWithdraw || 48000,
     minTransfer: c.minCrystalTransfer || 4800,
     minRecharge: c.minCrystalRecharge || 1,
@@ -158,7 +160,8 @@ const agencyLookup = async (userId, code) => {
   const found = await agencyByCode(code);
   if (!found) throw new CrystalError("No agency with this ID.");
   const mine = await myAgency(userId);
-  return { ...found, isMine: Boolean(mine?.codes.includes(String(found.id))) };
+  const isMine = Boolean(mine?.codes.includes(String(found.id)));
+  return { ...found, isMine, isOwner: isMine && Boolean(mine.isOwner) };
 };
 
 /** a super coins seller by Dream ID */
@@ -217,11 +220,128 @@ const recharge = async ({ userId, crystals, requestId }) => {
   return { duplicate: false, crystals: out.crystals, coins, coin: c.coin };
 };
 
+const billingText = (billing) => {
+  const text = String(billing ?? "").replace(/[\u0000-\u0009\u000b-\u001f]/g, " ").trim().slice(0, 500);
+  if (text.length < 5) throw new CrystalError("Please enter your payment information.");
+  return text;
+};
+
+/**
+ * Withdraw With Super Coins Seller: the crystals leave the user now and wait in the seller's app (Records → Received). The
+ * seller accepts (they get wallet coins, sellerCoinsPerCrystal each) or cancels (the crystals go back). The seller may be the
+ * user themself.
+ */
+const toSeller = async ({ userId, seller, crystals, requestId, rates: r }) => {
+  if (!(r.sellerCoinsPerCrystal > 0)) throw new CrystalError("Withdraw With Super Coins Seller is turned off.");
+  const self = String(seller._id) === String(userId);
+  const me = self ? seller : await User.findById(userId).select(userCols).lean();
+  const note = self ? "Withdraw to my own super coins seller ID (waiting for accept)" : `Withdraw with super coins seller ${seller.name} (${seller.specialId || seller.uniqueId}), waiting for the seller`;
+  const out = await debit({ userId, crystals, type: "transfer_out", requestId, channel: "seller", otherUserId: seller._id, note });
+  if (out.duplicate) return { duplicate: true, to: seller, self };
+  let request;
+  try {
+    request = await SellerCrystalRequest.create({ userId, sellerId: seller._id, crystals, usd: usdOf(crystals, r.crystalsPerDollar), requestId });
+  } catch (error) {
+    await credit({ userId, crystals, type: "withdraw_refund", requestId: `${requestId}:undo`, channel: "seller", otherUserId: seller._id, note: "Withdraw failed, crystals back" });
+    throw error;
+  }
+  return { duplicate: false, self, pendingSeller: true, crystals: out.crystals, to: seller, from: me, usd: request.usd, request: request.toObject() };
+};
+
+const sellerRequestOf = async (sellerId, id) => {
+  if (!oid(id)) throw new CrystalError("Request not found.");
+  const req = await SellerCrystalRequest.findOne({ _id: id, sellerId }).lean();
+  if (!req) throw new CrystalError("Request not found.");
+  if (req.status !== "pending") throw new CrystalError(req.status === "accepted" ? "Already accepted." : "Already cancelled.");
+  return req;
+};
+
+/** the seller accepts: the crystals become wallet coins for the seller */
+const sellerAccept = async ({ sellerId, id }) => {
+  const r = await rates();
+  if (!(r.sellerCoinsPerCrystal > 0)) throw new CrystalError("Withdraw With Super Coins Seller is turned off.");
+  const pending = await sellerRequestOf(sellerId, id);
+  if (!(await User.exists({ _id: sellerId, displayRoles: "super_coin_seller" }))) throw new CrystalError("Only super coins sellers can accept.");
+  const coins = Math.floor(pending.crystals * r.sellerCoinsPerCrystal);
+  if (coins <= 0) throw new CrystalError("These crystals are worth less than 1 coin.");
+  const req = await SellerCrystalRequest.findOneAndUpdate({ _id: pending._id, status: "pending" }, { $set: { status: "accepted", coins, handledAt: new Date() } }, { new: true }).lean();
+  if (!req) throw new CrystalError("Already handled.");
+  const from = await User.findById(req.userId).select(userCols).lean();
+  const c = await coin.credit({
+    userId: sellerId,
+    amount: coins,
+    requestId: `seller-crystal:${req._id}`,
+    type: HISTORY_TYPE.SELLER_CRYSTAL_ACCEPT,
+    fields: { receiverUserId: req.userId, price: req.crystals, reason: `${req.crystals} crystals from ${from?.name || "user"} (${from?.specialId || from?.uniqueId || ""})` },
+  });
+  return { request: req, coins, coin: c.coin };
+};
+
+/** the seller cancels: the crystals go back to the user */
+const sellerCancel = async ({ sellerId, id }) => {
+  const pending = await sellerRequestOf(sellerId, id);
+  const req = await SellerCrystalRequest.findOneAndUpdate({ _id: pending._id, status: "pending" }, { $set: { status: "cancelled", handledAt: new Date() } }, { new: true }).lean();
+  if (!req) throw new CrystalError("Already handled.");
+  await credit({ userId: req.userId, crystals: req.crystals, type: "withdraw_refund", requestId: `seller-crystal-refund:${req._id}`, channel: "seller", otherUserId: sellerId, note: "The super coins seller cancelled your withdraw" });
+  return { request: req };
+};
+
+/** the seller's Received list: crystal withdraws to them (pending first), and how many wait */
+const sellerRequests = async ({ sellerId, start = 1, limit = 30 }) => {
+  const p = Math.max(1, parseInt(start, 10) || 1);
+  const l = Math.min(50, Math.max(1, parseInt(limit, 10) || 30));
+  const [r, pending, list] = await Promise.all([
+    rates(),
+    SellerCrystalRequest.countDocuments({ sellerId, status: "pending" }),
+    SellerCrystalRequest.aggregate([
+      { $match: { sellerId: new mongoose.Types.ObjectId(String(sellerId)) } },
+      { $addFields: { waiting: { $cond: [{ $eq: ["$status", "pending"] }, 0, 1] } } },
+      { $sort: { waiting: 1, createdAt: -1 } },
+      { $skip: (p - 1) * l },
+      { $limit: l },
+    ]),
+  ]);
+  const users = await User.find({ _id: { $in: list.map((x) => x.userId) } }).select(userCols).lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  return {
+    pending,
+    sellerCoinsPerCrystal: r.sellerCoinsPerCrystal,
+    records: list.map((x) => ({
+      _id: x._id,
+      user: byId.get(String(x.userId)) || null,
+      isSelf: String(x.userId) === String(sellerId),
+      crystals: x.crystals,
+      usd: x.usd,
+      coins: x.status === "accepted" ? x.coins : Math.floor(x.crystals * r.sellerCoinsPerCrystal),
+      status: x.status,
+      createdAt: x.createdAt,
+      handledAt: x.handledAt,
+    })),
+  };
+};
+
+/**
+ * Withdraw to my own ID: a super coins seller typing their own seller ID, or the agency owner withdrawing with their own
+ * agency. Nobody else can pay them, so it becomes a withdraw request the admin pays (Crystal Withdraw), with the payment
+ * information typed on the screen. The crystals are taken now and given back if the admin declines.
+ */
+const selfWithdraw = async ({ userId, channel, crystals, billing, requestId, label, rate, to }) => {
+  if (await CrystalLog.exists({ requestId })) return { duplicate: true, self: true, to }; //a retry of a sent request
+  const text = billingText(billing);
+  if (await CrystalWithdraw.exists({ userId, status: "pending" })) throw new CrystalError("You already have a withdrawal under review.");
+  const method = channel === "agent" ? "My Host Agency (self)" : "Super Coins Seller (self)";
+  const out = await debit({ userId, crystals, type: "withdraw", requestId, channel, note: `Withdraw to my own ${label} ID` });
+  if (out.duplicate) return { duplicate: true, self: true, to };
+  const isSeller = Boolean(await User.exists({ _id: userId, displayRoles: { $in: SELLER_ROLES } }));
+  const req = await CrystalWithdraw.create({ userId, crystals, usd: usdOf(crystals, rate), paymentMethod: method, paymentDetails: { "Billing message": text, "Withdraw with": `My own ${label} ID` }, isSeller });
+  return { duplicate: false, self: true, crystals: out.crystals, to, usd: req.usd, request: req.toObject() };
+};
+
 /**
  * Withdraw With Super Coins Seller (channel seller: the seller's ID, toId) or With My Host Agency (channel agent: the agency ID,
  * which must be the user's own agency). The crystals go to the seller / the agency owner, who pays the user.
  */
-const transfer = async ({ userId, toUserId, toId, agencyId, channel, crystals, requestId }) => {
+const transfer = async ({ userId, toUserId, toId, agencyId, channel, crystals, billing, requestId }) => {
   if (!validRequestId(requestId)) throw new CrystalError("requestId is required.");
   if (!["seller", "agent"].includes(channel)) throw new CrystalError("Choose who to withdraw with.");
   await requireWithdrawAccess(userId);
@@ -234,7 +354,6 @@ const transfer = async ({ userId, toUserId, toId, agencyId, channel, crystals, r
       if (!(await agencyByCode(typed))) throw new CrystalError("No agency with this ID.");
       throw new CrystalError(`This is not your agency. Your agency ID is ${mine.id}.`);
     }
-    if (mine.isOwner) throw new CrystalError("You own this agency.");
     if (!mine.owner) throw new CrystalError("Your agency has no owner yet.");
     to = mine.owner;
   } else if (toId !== undefined && toId !== null && toId !== "") {
@@ -244,12 +363,13 @@ const transfer = async ({ userId, toUserId, toId, agencyId, channel, crystals, r
     to = id && (await superSellers()).find((s) => String(s._id) === String(id));
     if (!to) throw new CrystalError("Enter the super coins seller ID.");
   }
-  if (String(to._id) === String(userId)) throw new CrystalError("You cannot withdraw to yourself.");
   const n = amountOf(crystals);
   const r = await rates();
   if (n < r.minTransfer) throw new CrystalError(`Minimum is ${r.minTransfer.toLocaleString("en-US")} crystals.`);
-  const me = await User.findById(userId).select(userCols).lean();
   const label = channel === "agent" ? "host agency" : "super coins seller";
+  if (channel === "seller") return toSeller({ userId, seller: to, crystals: n, requestId, rates: r });
+  if (String(to._id) === String(userId)) return selfWithdraw({ userId, channel, crystals: n, billing, requestId, label, rate: r.crystalsPerDollar, to });
+  const me = await User.findById(userId).select(userCols).lean();
   const out = await debit({ userId, crystals: n, type: "transfer_out", requestId, channel, otherUserId: to._id, note: `Withdraw with ${label} ${to.name} (${to.specialId || to.uniqueId})` });
   if (out.duplicate) return { duplicate: true };
   await credit({ userId: to._id, crystals: n, type: "transfer_in", requestId: `${requestId}:in`, channel, otherUserId: userId, note: `From ${me?.name || ""} (${me?.specialId || me?.uniqueId || ""})` });
@@ -278,9 +398,7 @@ const withdraw = async ({ userId, crystals, paymentMethodId, paymentDetails, bil
     }
     methodName = method.name;
   } else {
-    const text = String(billing ?? "").replace(/[\u0000-\u0009\u000b-\u001f]/g, " ").trim().slice(0, 500);
-    if (text.length < 5) throw new CrystalError("Please enter your payment information.");
-    details["Billing message"] = text;
+    details["Billing message"] = billingText(billing);
     methodName = "Billing message";
   }
   if (await CrystalWithdraw.exists({ userId, status: "pending" })) throw new CrystalError("You already have a withdrawal under review.");
@@ -402,7 +520,9 @@ const sellerOverview = async ({ q = "", page = 1, limit = 50 } = {}) => {
     CoinSeller.find({ userId: { $in: ids } }).select("userId name whatsapp isActive").lean(),
     CrystalLog.aggregate([
       { $match: { userId: { $in: ids }, type: "transfer_in", channel: "seller" } },
-      { $group: { _id: "$userId", total: { $sum: "$crystals" }, month: { $sum: { $cond: [{ $gte: ["$createdAt", monthStart()] }, "$crystals", 0] } }, hosts: { $addToSet: "$otherUserId" } } },
+      { $project: { seller: "$userId", host: "$otherUserId", crystals: 1, createdAt: 1 } },
+      { $unionWith: { coll: SellerCrystalRequest.collection.name, pipeline: [{ $match: { sellerId: { $in: ids }, status: "accepted" } }, { $project: { seller: "$sellerId", host: "$userId", crystals: 1, createdAt: 1 } }] } },
+      { $group: { _id: "$seller", total: { $sum: "$crystals" }, month: { $sum: { $cond: [{ $gte: ["$createdAt", monthStart()] }, "$crystals", 0] } }, hosts: { $addToSet: "$host" } } },
     ]),
     CrystalWithdraw.aggregate([{ $match: { userId: { $in: ids }, status: "paid" } }, { $group: { _id: "$userId", crystals: { $sum: "$crystals" }, usd: { $sum: "$usd" }, last: { $max: "$handledAt" } } }]),
     CrystalWithdraw.find({ userId: { $in: ids }, status: "pending" }).select("_id userId crystals usd paymentMethod paymentDetails createdAt").lean(),
@@ -504,25 +624,32 @@ const sellerHistory = async ({ q = "", status = "", source = "", from = "", to =
   };
 };
 
-/** crystals sellers received from hosts (Withdraw With Super Coins Seller in the app) */
+/** crystals sellers received from hosts (Withdraw With Super Coins Seller): accepted requests, and older direct transfers */
 const sellerReceived = async ({ q = "", from = "", to = "", page = 1, limit = 50 } = {}) => {
-  const filter = { type: "transfer_in", channel: "seller", ...range(from, to) };
-  if (clean(q, 30)) filter.userId = (await findUser(q).catch(() => ({ _id: null })))._id;
+  const when = range(from, to);
+  let seller = null;
+  if (clean(q, 30)) seller = (await findUser(q).catch(() => ({ _id: null })))._id;
+  const logMatch = { type: "transfer_in", channel: "seller", ...when, ...(clean(q, 30) ? { userId: seller } : {}) };
+  const reqMatch = { status: "accepted", ...when, ...(clean(q, 30) ? { sellerId: seller } : {}) };
   const { skip, limit: l } = pageOf(page, limit);
-  const [total, list, sum, r] = await Promise.all([
-    CrystalLog.countDocuments(filter),
-    CrystalLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(l).lean(),
-    CrystalLog.aggregate([{ $match: filter }, { $group: { _id: null, crystals: { $sum: "$crystals" } } }]),
+  const rows = [
+    { $match: logMatch },
+    { $project: { seller: "$userId", host: "$otherUserId", crystals: 1, coins: { $literal: 0 }, createdAt: 1 } },
+    { $unionWith: { coll: SellerCrystalRequest.collection.name, pipeline: [{ $match: reqMatch }, { $project: { seller: "$sellerId", host: "$userId", crystals: 1, coins: 1, createdAt: 1 } }] } },
+  ];
+  const [out, r] = await Promise.all([
+    CrystalLog.aggregate([...rows, { $facet: { list: [{ $sort: { createdAt: -1 } }, { $skip: skip }, { $limit: l }], sum: [{ $group: { _id: null, n: { $sum: 1 }, crystals: { $sum: "$crystals" } } }] } }]),
     rates(),
   ]);
-  const users = await User.find({ _id: { $in: list.flatMap((x) => [x.userId, x.otherUserId]).filter(Boolean) } }).select(userCols).lean();
+  const list = out[0]?.list || [];
+  const sum = out[0]?.sum?.[0] || { n: 0, crystals: 0 };
+  const users = await User.find({ _id: { $in: list.flatMap((x) => [x.seller, x.host]).filter(Boolean) } }).select(userCols).lean();
   const byId = new Map(users.map((u) => [String(u._id), u]));
-  const crystalsSum = sum[0]?.crystals || 0;
   return {
-    total,
-    crystals: crystalsSum,
-    usd: usdOf(crystalsSum, r.crystalsPerDollar),
-    records: list.map((x) => ({ _id: x._id, crystals: x.crystals, usd: usdOf(x.crystals, r.crystalsPerDollar), seller: byId.get(String(x.userId)) || null, host: byId.get(String(x.otherUserId)) || null, createdAt: x.createdAt })),
+    total: sum.n,
+    crystals: sum.crystals,
+    usd: usdOf(sum.crystals, r.crystalsPerDollar),
+    records: list.map((x) => ({ _id: x._id, crystals: x.crystals, coins: x.coins || 0, usd: usdOf(x.crystals, r.crystalsPerDollar), seller: byId.get(String(x.seller)) || null, host: byId.get(String(x.host)) || null, createdAt: x.createdAt })),
   };
 };
 
@@ -533,6 +660,9 @@ module.exports = {
   sellerPay,
   sellerHistory,
   sellerReceived,
+  sellerAccept,
+  sellerCancel,
+  sellerRequests,
   credit,
   debit,
   rates,

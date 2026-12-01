@@ -58,6 +58,8 @@ exports.HISTORY_TYPE = {
   RANK_REWARD: 37, //ranking reward (top 3 of a day / week / month)
   GAME_BET: 38, //round games: coins bet (Food Carnival, Fruit Spin, Turbo Race)
   GAME_WIN: 39, //round games: coins won
+  SELLER_SELF_TRANSFER: 40, //coin seller moved coins from their Balance / Trade Account to their own wallet
+  SELLER_CRYSTAL_ACCEPT: 41, //super coins seller accepted a crystal withdraw: the crystals became wallet coins
 };
 
 exports.MESSAGE_TYPE = {

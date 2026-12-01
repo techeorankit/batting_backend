@@ -6,6 +6,7 @@ const Agency = require("../models/agency.model");
 const Host = require("../models/host.model");
 const History = require("../models/history.model");
 const User = require("../models/user.model");
+const Family = require("../models/family.model");
 const { getConfig } = require("./royalConfig");
 
 class BdError extends Error {}
@@ -15,7 +16,8 @@ const isBd = (user) => (user?.displayRoles || []).some((r) => r === "bd" || r ==
 /** BD centre: agencies assigned to this BD with hosts and this month's host earnings. */
 const centre = async (userId) => {
   const [user, cfg, pending] = await Promise.all([User.findById(userId).select("displayRoles").lean(), getConfig(), BdApplication.exists({ userId, status: "pending" })]);
-  if (!isBd(user)) return { isBd: false, hasPendingApplication: Boolean(pending), applyNote: cfg.bdApplyNote };
+  //BDs are added by the admin (BD Management); the app shows BD Centre only to them, so others get no apply form
+  if (!isBd(user)) return { isBd: false, canApply: false, hasPendingApplication: Boolean(pending), applyNote: cfg.bdApplyNote };
 
   const agencies = await Agency.find({ bdUserId: userId }).select("_id name image agencyCode isBlock createdAt").lean();
   const ids = agencies.map((a) => a._id);
@@ -38,14 +40,14 @@ const centre = async (userId) => {
   };
 };
 
-const apply = async ({ userId, contact, message }) => {
+const BD_BY_ADMIN = "BDs are added by the admin. BD Centre opens once the admin adds you.";
+
+//applying from the app is closed: the admin adds BDs. Kept for the record and for old app builds.
+const apply = async ({ userId }) => {
   const user = await User.findById(userId).select("displayRoles isBlock").lean();
   if (!user || user.isBlock) throw new BdError("User not allowed.");
   if (isBd(user)) throw new BdError("You are already a BD.");
-  if (await BdApplication.exists({ userId, status: "pending" })) throw new BdError("Your application is already under review.");
-  const c = String(contact || "").trim().slice(0, 60);
-  if (!c) throw new BdError("Please add a phone number or WhatsApp to contact you.");
-  return BdApplication.create({ userId, contact: c, message: String(message || "").trim().slice(0, 500) });
+  throw new BdError(BD_BY_ADMIN);
 };
 
 const assignAgency = async ({ agencyId, bdUserId }) => {
@@ -139,7 +141,7 @@ const userByPublicId = (id) => User.findOne({ $or: [{ uniqueId: id }, { specialI
  * Creates the agency at once: owner + at least N member accounts (Dream IDs, one per line),
  * linked to this BD. Members who are hosts without an agency join it immediately.
  */
-const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, whatsapp }) => {
+const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, whatsapp, familyType }) => {
   const bd = await User.findById(bdUserId).select("displayRoles isBlock").lean();
   if (!bd || bd.isBlock || !isBd(bd)) throw new BdError("Only BDs can open agencies.");
   const cfg = await getConfig();
@@ -151,6 +153,8 @@ const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, w
   if (!USER_ID_RE.test(oid)) throw new BdError("Please enter the Agency Owner ID.");
   if (!nickname) throw new BdError("Please enter the Agency Owner nickname.");
   if (!/^\+?[0-9 \-]{7,20}$/.test(phone)) throw new BdError("Please enter a valid Agency Owner WhatsApp.");
+  //Audio (voice) or Live agency, as when a user creates an agency in the app; it picks the salary policy
+  if (!["voice", "live"].includes(familyType)) throw new BdError("Please choose the agency type: Audio or Live.");
 
   const raw = (Array.isArray(memberIds) ? memberIds : String(memberIds || "").split(/[\s,;]+/)).map((s) => cleanText(s, 20)).filter(Boolean);
   const ids = [...new Set(raw)].filter((id) => id !== oid);
@@ -203,7 +207,7 @@ const createAgencyByBd = async ({ bdUserId, ownerId, ownerNickname, memberIds, w
 
   let familyResult = null;
   try {
-    familyResult = await familySvc.createForAgency({ agency, ownerId: owner._id, memberIds: memberIdsObj, bdUserId, image: owner.image || "" });
+    familyResult = await familySvc.createForAgency({ agency, ownerId: owner._id, memberIds: memberIdsObj, bdUserId, image: owner.image || "", familyType });
   } catch (error) {
     if (!(error instanceof familySvc.FamilyError)) throw error;
     //no half-made agency: undo it when the family page cannot be made
@@ -239,14 +243,16 @@ const record = async ({ bdUserId, from, to }) => {
 
   const agencies = await Agency.find({ bdUserId }).sort({ createdAt: -1 }).select("_id name agencyCode ownerUserId memberUserIds createdAt isBlock").lean();
   const ids = agencies.map((a) => a._id);
-  const [sums, hosts, owners] = await Promise.all([
+  const [sums, hosts, owners, families] = await Promise.all([
     History.aggregate([
       { $match: { agencyId: { $in: ids }, createdAt: { $gte: start.toDate(), $lte: end.toDate() } } },
       { $group: { _id: "$agencyId", income: { $sum: { $ifNull: ["$hostCoin", 0] } }, agent: { $sum: { $ifNull: ["$agencyCoin", 0] } } } },
     ]),
     Host.find({ agencyId: { $in: ids }, status: 2 }).select("agencyId userId").lean(),
     User.find({ _id: { $in: agencies.map((a) => a.ownerUserId).filter(Boolean) } }).select("_id uniqueId specialId").lean(),
+    Family.find({ agencyId: { $in: ids }, isDisbanded: { $ne: true } }).select("agencyId familyType").lean(),
   ]);
+  const typeBy = new Map(families.map((f) => [String(f.agencyId), f.familyType === "live" ? "live" : "voice"]));
   const sumBy = new Map(sums.map((s) => [String(s._id), s]));
   const ownerBy = new Map(owners.map((o) => [String(o._id), o]));
   const hostsBy = new Map();
@@ -261,6 +267,7 @@ const record = async ({ bdUserId, from, to }) => {
       _id: a._id,
       name: a.name,
       displayId: owner ? owner.specialId || owner.uniqueId : a.agencyCode,
+      familyType: typeBy.get(String(a._id)) || "voice",
       createdAt: a.createdAt,
       income: Math.round(s?.income || 0),
       members: memberSet.size,

@@ -48,6 +48,7 @@ const royalConfigSchema = new mongoose.Schema(
     //Host salary and crystals (User Salary pages)
     crystalsPerDollar: { type: Number, min: 1, default: 4800 }, //salaries in dollars are paid as crystals at this rate
     coinsPerCrystal: { type: Number, min: 0, default: 1 }, //Recharge By Salary: coins for one crystal
+    sellerCoinsPerCrystal: { type: Number, min: 0, default: 1 }, //Withdraw With Super Coins Seller: wallet coins the seller gets for one crystal when they accept
     minCrystalWithdraw: { type: Number, min: 1, default: 48000 }, //Official Withdraw minimum
     minCrystalTransfer: { type: Number, min: 1, default: 4800 }, //withdraw with a super coin seller / my host agent
     minCrystalRecharge: { type: Number, min: 1, default: 49000 }, //Recharge By Salary minimum

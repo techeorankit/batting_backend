@@ -171,9 +171,27 @@ test("crystals: recharge, withdraw with seller / agent, official withdraw", asyn
   const normal = await user("normal-seller", { displayRoles: ["coin_seller"] });
   await assert.rejects(crystal.transfer({ userId: me._id, toUserId: normal._id, channel: "seller", crystals: 5000, requestId: rid() }), /super coins seller/);
   assert.deepEqual((await crystal.superSellers()).map((s) => s.name), ["seller"]);
-  await crystal.transfer({ userId: me._id, toUserId: seller._id, channel: "seller", crystals: 5000, requestId: rid() });
-  assert.equal(await crystalsOf(seller), 5000);
+  //the crystals wait in the seller's Received list; accept turns them into wallet coins for the seller
+  const sent = await crystal.transfer({ userId: me._id, toUserId: seller._id, channel: "seller", crystals: 5000, requestId: rid() });
+  assert.deepEqual([sent.pendingSeller, sent.request.status], [true, "pending"]);
+  assert.equal(await crystalsOf(seller), 0);
   assert.equal(await crystalsOf(me), 90000 - 4800 - 5000);
+  const inbox = await crystal.sellerRequests({ sellerId: seller._id });
+  assert.deepEqual([inbox.pending, inbox.records[0].crystals, inbox.records[0].coins, inbox.records[0].user.name], [1, 5000, 5000, me.name]);
+  await assert.rejects(crystal.sellerAccept({ sellerId: agent._id, id: sent.request._id }), /not found/);
+  await updateConfig({ sellerCoinsPerCrystal: 2 });
+  const acc = await crystal.sellerAccept({ sellerId: seller._id, id: sent.request._id });
+  assert.deepEqual([acc.coins, acc.coin], [10000, 10000]);
+  assert.equal((await History.findOne({ userId: seller._id, type: HISTORY_TYPE.SELLER_CRYSTAL_ACCEPT }).lean()).userCoin, 10000);
+  await assert.rejects(crystal.sellerAccept({ sellerId: seller._id, id: sent.request._id }), /Already accepted/);
+  await assert.rejects(crystal.sellerCancel({ sellerId: seller._id, id: sent.request._id }), /Already accepted/);
+  await updateConfig({ sellerCoinsPerCrystal: 1 });
+  //cancel gives the crystals back to the user
+  const sent2 = await crystal.transfer({ userId: me._id, toUserId: seller._id, channel: "seller", crystals: 5000, requestId: rid() });
+  assert.equal(await crystalsOf(me), 90000 - 4800 - 10000);
+  await crystal.sellerCancel({ sellerId: seller._id, id: sent2.request._id });
+  assert.equal(await crystalsOf(me), 90000 - 4800 - 5000);
+  assert.equal((await crystal.sellerRequests({ sellerId: seller._id })).pending, 0);
 
   //Official Withdraw: payment details required; one pending at a time; declined gives the crystals back
   const method = await PaymentMethod.create({ name: "UPI", details: ["UPI ID"], isActive: true });
@@ -214,7 +232,9 @@ test("Seller Withdraw: sellers holding crystals, paying them, history and receiv
   await crystal.credit({ userId: host._id, crystals: 60000, type: "admin", requestId: rid() });
   const seller = await user("pay-seller", { displayRoles: ["super_coin_seller"] });
   await CoinSeller.create({ userId: seller._id, name: "Pay Shop", type: "super" });
-  await crystal.transfer({ userId: host._id, toUserId: seller._id, channel: "seller", crystals: 50000, requestId: rid() });
+  const sent = await crystal.transfer({ userId: host._id, toUserId: seller._id, channel: "seller", crystals: 50000, requestId: rid() });
+  await crystal.sellerAccept({ sellerId: seller._id, id: sent.request._id });
+  await crystal.credit({ userId: seller._id, crystals: 50000, type: "admin", requestId: rid() }); //crystals the seller holds (e.g. salary)
 
   const view = await crystal.sellerOverview({ q: "pay-seller" });
   assert.equal(view.total, 1);
@@ -259,8 +279,8 @@ test("withdraw screens: seller by ID, own agency by ID, billing message, opening
   await CoinSeller.create({ userId: seller._id, name: "ID Shop", type: "super" });
   assert.equal((await crystal.sellerById(seller.uniqueId)).name, "id-seller");
   await assert.rejects(crystal.sellerById(owner.uniqueId), /No super coins seller/);
-  await crystal.transfer({ userId: me._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
-  assert.equal(await crystalsOf(seller), 5000);
+  const byId = await crystal.transfer({ userId: me._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
+  assert.equal(String(byId.request.sellerId), String(seller._id));
 
   //My host agency typed by agency ID: only the user's own agency
   const w = await crystal.wallet(me._id);
@@ -276,7 +296,26 @@ test("withdraw screens: seller by ID, own agency by ID, billing message, opening
   await crystal.transfer({ userId: me._id, agencyId: fam.familyId, channel: "agent", crystals: 6000, requestId: rid() });
   assert.equal(await crystalsOf(owner), before + 6000);
   await User.updateOne({ _id: owner._id }, { $set: { familyId: fam._id } }); //the owner is in their own agency
-  await assert.rejects(crystal.transfer({ userId: owner._id, agencyId: fam.familyId, channel: "agent", crystals: 5000, requestId: rid() }), /own this agency/);
+  //the owner withdrawing with their own agency: a withdraw request the admin pays, with the payment information
+  assert.equal((await crystal.agencyLookup(owner._id, fam.familyId)).isOwner, true);
+  await assert.rejects(crystal.transfer({ userId: owner._id, agencyId: fam.familyId, channel: "agent", crystals: 5000, requestId: rid() }), /payment information/);
+  const ownerBefore = await crystalsOf(owner);
+  const selfReq = rid();
+  const self = await crystal.transfer({ userId: owner._id, agencyId: fam.familyId, channel: "agent", crystals: 5000, billing: "UPI: owner@upi", requestId: selfReq });
+  assert.deepEqual([self.self, self.request.paymentMethod, self.request.status, self.request.paymentDetails["Billing message"]], [true, "My Host Agency (self)", "pending", "UPI: owner@upi"]);
+  assert.equal((await crystal.transfer({ userId: owner._id, agencyId: fam.familyId, channel: "agent", crystals: 5000, billing: "UPI: owner@upi", requestId: selfReq })).duplicate, true);
+  assert.equal(await crystalsOf(owner), ownerBefore - 5000);
+  await assert.rejects(crystal.transfer({ userId: owner._id, agencyId: fam.familyId, channel: "agent", crystals: 5000, billing: "UPI: owner@upi", requestId: rid() }), /under review/);
+  await crystal.handleWithdraw({ id: self.request._id, action: "decline", reason: "test", by: "admin" });
+  assert.equal(await crystalsOf(owner), ownerBefore);
+
+  //a super coins seller typing their own seller ID: it waits in their own Received list, accept gives them wallet coins
+  await crystal.credit({ userId: seller._id, crystals: 5000, type: "admin", requestId: rid() });
+  const sellerSelf = await crystal.transfer({ userId: seller._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
+  assert.deepEqual([sellerSelf.self, sellerSelf.pendingSeller, await crystalsOf(seller)], [true, true, 0]);
+  const mine = (await crystal.sellerRequests({ sellerId: seller._id })).records.find((x) => x.status === "pending");
+  assert.equal(mine.isSelf, true);
+  assert.equal((await crystal.sellerAccept({ sellerId: seller._id, id: sellerSelf.request._id })).coins, 5000);
 
   //Official Withdraw with a billing message
   await assert.rejects(crystal.withdraw({ userId: me._id, crystals: 48000, billing: "  ", requestId: rid() }), /payment information/);

@@ -30,14 +30,31 @@ exports.recharge = handle("recharge", async (req) => {
 
 exports.transfer = handle("transfer", async (req) => {
   const b = req.body || {};
-  const r = await crystal.transfer({ userId: me(req), toUserId: b.toUserId, toId: b.toId, agencyId: b.agencyId, channel: b.channel, crystals: b.crystals, requestId: b.requestId });
-  return { __message: r.duplicate ? "Already done." : `${fmt(b.crystals)} crystals sent to ${r.to.name}.`, data: r };
+  const r = await crystal.transfer({ userId: me(req), toUserId: b.toUserId, toId: b.toId, agencyId: b.agencyId, channel: b.channel, crystals: b.crystals, billing: b.billing, requestId: b.requestId });
+  const done = r.pendingSeller
+    ? r.self
+      ? `${fmt(b.crystals)} crystals sent. Accept them in Coin Seller → Records → Received.`
+      : `${fmt(b.crystals)} crystals sent to ${r.to.name}. Waiting for the seller to accept.`
+    : r.self
+      ? "Your withdrawal request is under review."
+      : `${fmt(b.crystals)} crystals sent to ${r.to.name}.`;
+  return { __message: r.duplicate ? "Already done." : done, data: r };
 });
 
 exports.withdraw = handle("withdraw", async (req) => {
   const b = req.body || {};
   const r = await crystal.withdraw({ userId: me(req), crystals: b.crystals, paymentMethodId: b.paymentMethodId, paymentDetails: b.paymentDetails, billing: b.billing, requestId: b.requestId });
   return { __message: r.duplicate ? "Already done." : "Your withdrawal request is under review.", data: r };
+});
+
+exports.sellerRequests = handle("sellerRequests", (req) => crystal.sellerRequests({ sellerId: me(req), start: req.query.start, limit: req.query.limit }));
+exports.sellerAccept = handle("sellerAccept", async (req) => {
+  const r = await crystal.sellerAccept({ sellerId: me(req), id: req.body?.id });
+  return { __message: `Accepted. ${fmt(r.coins)} coins added to your wallet.`, data: r };
+});
+exports.sellerCancel = handle("sellerCancel", async (req) => {
+  const r = await crystal.sellerCancel({ sellerId: me(req), id: req.body?.id });
+  return { __message: "Cancelled. The crystals went back to the user.", data: r };
 });
 
 //the host's month so far and the salary policy

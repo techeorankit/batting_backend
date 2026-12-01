@@ -114,6 +114,7 @@ route.post("/referral/apply", ...guard, C.referralApply);
 //Coin seller management
 route.get("/seller/info", ...guard, C.sellerInfo);
 route.post("/seller/transfer", ...guard, C.sellerTransfer);
+route.post("/seller/toWallet", ...guard, C.sellerToWallet);
 route.get("/seller/records", ...guard, C.sellerRecords);
 route.patch("/seller/whatsapp", ...guard, C.sellerWhatsapp);
 
@@ -150,6 +151,10 @@ route.get("/crystal/withdraws", ...guard, SA.withdraws);
 route.post("/crystal/recharge", ...guard, SA.recharge);
 route.post("/crystal/transfer", ...guard, SA.transfer);
 route.post("/crystal/withdraw", ...guard, SA.withdraw);
+//super coins seller: crystal withdraws sent to them (Records → Received), accept (wallet coins) or cancel (crystals back)
+route.get("/crystal/sellerRequests", ...guard, SA.sellerRequests);
+route.post("/crystal/sellerRequests/accept", ...guard, SA.sellerAccept);
+route.post("/crystal/sellerRequests/cancel", ...guard, SA.sellerCancel);
 route.get("/salary/mine", ...guard, SA.mySalary);
 route.get("/salary/policies", ...guard, SA.policies);
 

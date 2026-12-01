@@ -314,12 +314,13 @@ test("host complaints: validated, one open complaint per host, listed for the us
   assert.equal(mine[0].status, "pending");
 });
 
-test("BD centre: non-BD can apply once; BD sees assigned agencies with hosts", async () => {
+test("BD centre: only BDs added by the admin; applying from the app is closed; BD sees assigned agencies with hosts", async () => {
   const user = await mkUser("bdguy", 0);
-  assert.equal((await bd.centre(user._id)).isBd, false);
-  await assert.rejects(bd.apply({ userId: user._id, contact: "" }), /phone number/);
-  await bd.apply({ userId: user._id, contact: "+91 99999 00000" });
-  await assert.rejects(bd.apply({ userId: user._id, contact: "x" }), /under review/);
+  const before = await bd.centre(user._id);
+  assert.deepEqual([before.isBd, before.canApply], [false, false]);
+  await assert.rejects(bd.apply({ userId: user._id, contact: "+91 99999 00000" }), /added by the admin/);
+
+  //the admin adds the BD (BD Management)
 
   await User.updateOne({ _id: user._id }, { $set: { displayRoles: ["bd"] } });
   const agency = await Agency.create({ name: "KGF Agency", agencyCode: "KGF1", bdUserId: user._id });

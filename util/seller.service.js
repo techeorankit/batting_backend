@@ -32,6 +32,59 @@ const totalOf = (user, licence) => Object.entries(ACCOUNTS).reduce((sum, [key, a
 
 const roleOf = (user) => (user?.displayRoles || []).includes("super_coin_seller") ? "super" : (user?.displayRoles || []).includes("coin_seller") ? "normal" : null;
 
+/**
+ * The switched-on accounts the seller may spend from, the preferred one first. Balance and Trade Account are one pool:
+ * a sale or a move to the wallet takes from the preferred account and the rest from the other one.
+ */
+const poolOf = (licence, user, prefer) => {
+  const on = enabledOf(licence, user);
+  const keys = Object.keys(ACCOUNTS).filter((k) => on[k]);
+  if (!keys.length) throw new SellerError("Your seller accounts are turned off. Contact the admin.");
+  return ACCOUNTS[prefer] && on[prefer] ? [prefer, ...keys.filter((k) => k !== prefer)] : keys;
+};
+
+const poolLabel = (keys) => keys.map((k) => ACCOUNTS[k].label).join(" + ");
+
+/**
+ * Takes `coins` from the pool in one atomic update (never below zero): the first account as far as it goes, the rest from
+ * the next. extra is added on top (e.g. { coin: n } for the own wallet). Returns null when the pool is short, else what was
+ * taken from each account and the balances after.
+ */
+const takeFromPool = async ({ userId, keys, coins, extra = {} }) => {
+  const val = (k) => ({ $ifNull: [`$${ACCOUNTS[k].field}`, 0] });
+  const total = keys.length === 1 ? val(keys[0]) : { $add: keys.map(val) };
+  const set = {};
+  //how much each account gives: min(what it has, what is still needed after the accounts before it)
+  keys.forEach((k, i) => {
+    const before = i === 0 ? 0 : { $add: keys.slice(0, i).map(val) };
+    const left = i === 0 ? coins : { $max: [0, { $subtract: [coins, before] }] };
+    set[`_take_${k}`] = { $min: [val(k), left] };
+  });
+  const apply = Object.fromEntries(keys.map((k) => [ACCOUNTS[k].field, { $subtract: [val(k), `$_take_${k}`] }]));
+  for (const [field, n] of Object.entries(extra)) apply[field] = { $add: [{ $ifNull: [`$${field}`, 0] }, n] };
+  const before = await User.findOneAndUpdate(
+    { _id: userId, $expr: { $gte: [total, coins] } },
+    [{ $set: set }, { $set: apply }, { $unset: keys.map((k) => `_take_${k}`) }],
+    { new: false, projection: { sellerCoins: 1, tradeCoins: 1, coin: 1 } },
+  ).lean();
+  if (!before) return null;
+  let need = coins;
+  const taken = {};
+  for (const k of keys) {
+    taken[k] = Math.min(before[ACCOUNTS[k].field] || 0, need);
+    need -= taken[k];
+  }
+  const after = { sellerCoins: before.sellerCoins || 0, tradeCoins: before.tradeCoins || 0, coin: (before.coin || 0) + (extra.coin || 0) };
+  for (const k of keys) after[ACCOUNTS[k].field] -= taken[k];
+  return { taken, ...after };
+};
+
+/** where the coins came from, for the records: balance, trade or both */
+const sourceOf = (taken) => {
+  const used = Object.keys(taken).filter((k) => taken[k] > 0);
+  return used.length > 1 ? "both" : used[0] || "";
+};
+
 const info = async (userId) => {
   const [me, licence] = await Promise.all([
     User.findById(userId).select("_id tradeCoins sellerCoins displayRoles").lean(),
@@ -80,10 +133,7 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
   if (!seller || seller.isBlock || !role) throw new SellerError("Only coin sellers can do this.");
   const licence = await CoinSeller.findOne({ userId }).select("type isActive balanceEnabled tradeEnabled").lean();
   if (licence && !licence.isActive) throw new SellerError("Your seller licence is paused. Contact the admin.");
-  if (!enabledOf(licence, seller)[source]) {
-    throw new SellerError(source === "trade" && (licence?.type || role) !== "super" ? "Only super suppliers have a Trade Account." : `Your ${ACCOUNTS[source].label} is turned off. Contact the admin.`);
-  }
-  const field = ACCOUNTS[source].field;
+  const keys = poolOf(licence, seller, source);
 
   const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name").lean();
   if (!target) throw new SellerError("No account with this ID.");
@@ -107,12 +157,14 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
     if (error?.code === 11000 && error?.keyPattern?.requestId) return { duplicate: true };
     throw error;
   }
-  //2. conditional debit: never below zero
-  const debit = await User.findOneAndUpdate({ _id: userId, [field]: { $gte: coins } }, { $inc: { [field]: -coins } }, { new: true, projection: { sellerCoins: 1, tradeCoins: 1 } }).lean();
+  //2. conditional debit of Balance + Trade Account together: never below zero
+  const debit = await takeFromPool({ userId, keys, coins });
   if (!debit) {
     await History.deleteOne({ _id: out._id });
-    throw new SellerError(`Not enough coins in your ${ACCOUNTS[source].label}.`);
+    throw new SellerError(`Not enough coins in your ${poolLabel(keys)}.`);
   }
+  const used = sourceOf(debit.taken);
+  if (used !== source) await History.updateOne({ _id: out._id }, { $set: { paymentGateway: used } });
   //3. credit the customer
   await User.updateOne({ _id: target._id }, { $inc: { coin: coins, rechargedCoins: coins } });
   await History.create({
@@ -124,15 +176,64 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
     date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
   });
   notify(target._id, { title: "💰 Coins received", body: `${seller.name || "A coin seller"} sent you ${coins} coins.`, type: "COINS" });
-  return { duplicate: false, coins, source, target: { _id: target._id, name: target.name }, sellerCoins: debit.sellerCoins || 0, tradeCoins: debit.tradeCoins || 0 };
+  return { duplicate: false, coins, source: used, taken: debit.taken, target: { _id: target._id, name: target.name }, sellerCoins: debit.sellerCoins, tradeCoins: debit.tradeCoins };
 };
 
-//sent (out), received-from-sellers (in) or Balance top-ups (recharge: Recharge Online and admin) of the signed-in user
+/**
+ * Seller moves `amount` coins from their Balance (or a super supplier from the Trade Account) to their own wallet.
+ * Same guards as a sale: an active seller, the account switched on, never below zero, one requestId takes the coins once.
+ * Not counted as a sale or a recharge.
+ */
+const toWallet = async ({ userId, amount, source = "balance", requestId }) => {
+  if (!ACCOUNTS[source]) throw new SellerError("Choose Balance or Trade Account.");
+  const coins = Math.floor(Number(amount));
+  if (!Number.isFinite(coins) || coins < 1 || coins > MAX_TRANSFER) throw new SellerError("Enter a valid quantity.");
+  if (!coin.validRequestId(requestId)) throw new SellerError("requestId is required.");
+
+  const seller = await User.findById(userId).select("_id name displayRoles isBlock").lean();
+  const role = roleOf(seller);
+  if (!seller || seller.isBlock || !role) throw new SellerError("Only coin sellers can do this.");
+  const licence = await CoinSeller.findOne({ userId }).select("type isActive balanceEnabled tradeEnabled").lean();
+  if (licence && !licence.isActive) throw new SellerError("Your seller licence is paused. Contact the admin.");
+  const keys = poolOf(licence, seller, source);
+
+  //1. claim the request (duplicate taps return the first result)
+  let row;
+  try {
+    row = await History.create({
+      uniqueId: await generateHistoryUniqueId(),
+      type: HISTORY_TYPE.SELLER_SELF_TRANSFER,
+      userId,
+      receiverUserId: userId,
+      userCoin: coins,
+      paymentGateway: source,
+      reason: "Seller account to my wallet",
+      requestId,
+      date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+    });
+  } catch (error) {
+    if (error?.code === 11000 && error?.keyPattern?.requestId) return { duplicate: true };
+    throw error;
+  }
+  //2. conditional debit of Balance + Trade Account, then 3. the wallet (one user document: all in one update)
+  const after = await takeFromPool({ userId, keys, coins, extra: { coin: coins } });
+  if (!after) {
+    await History.deleteOne({ _id: row._id });
+    throw new SellerError(`Not enough coins in your ${poolLabel(keys)}.`);
+  }
+  const used = sourceOf(after.taken);
+  await History.updateOne({ _id: row._id }, { $set: { paymentGateway: used, reason: `${used === "both" ? "Balance + Trade Account" : ACCOUNTS[used]?.label || "Seller account"} to my wallet` } });
+  return { duplicate: false, coins, source: used, taken: after.taken, coin: after.coin, sellerCoins: after.sellerCoins, tradeCoins: after.tradeCoins };
+};
+
+//sent (out), received-from-sellers (in), Balance top-ups (recharge: Recharge Online and admin) or moves to the own wallet (wallet)
 const records = async ({ userId, type = "out", start = 1, limit = 30 }) => {
   const t =
     type === "in"
       ? HISTORY_TYPE.SELLER_TRANSFER_IN
-      : type === "recharge"
+      : type === "wallet"
+        ? HISTORY_TYPE.SELLER_SELF_TRANSFER
+        : type === "recharge"
         ? { $in: [HISTORY_TYPE.SELLER_RECHARGE, HISTORY_TYPE.SELLER_BALANCE_ADMIN, HISTORY_TYPE.SELLER_TRADE_ADMIN] }
         : HISTORY_TYPE.SELLER_TRANSFER_OUT;
   const rows = await History.find({ type: t, userId })
@@ -142,7 +243,7 @@ const records = async ({ userId, type = "out", start = 1, limit = 30 }) => {
     .select("type userCoin receiverUserId paymentGateway reason price createdAt")
     .populate("receiverUserId", FIELDS)
     .lean();
-  const kind = { [HISTORY_TYPE.SELLER_RECHARGE]: "Recharge Online", [HISTORY_TYPE.SELLER_BALANCE_ADMIN]: "Balance (admin)", [HISTORY_TYPE.SELLER_TRADE_ADMIN]: "Trade Account (admin)" };
+  const kind = { [HISTORY_TYPE.SELLER_SELF_TRANSFER]: "To my wallet", [HISTORY_TYPE.SELLER_RECHARGE]: "Recharge Online", [HISTORY_TYPE.SELLER_BALANCE_ADMIN]: "Balance (admin)", [HISTORY_TYPE.SELLER_TRADE_ADMIN]: "Trade Account (admin)" };
   return rows.map((r) => ({
     _id: r._id,
     coins: r.userCoin,
@@ -406,4 +507,4 @@ const removeSeller = async ({ actor, ip, userId, note = "" }) => {
   return { userId: user._id, cleared };
 };
 
-module.exports = { SellerError, roleOf, totalOf, info, transfer, records, adjustTrade, adjustAccount, resetAccount, setWhatsapp, rechargeBalance, sellers, adminList, register, updateLicence, removeSeller };
+module.exports = { SellerError, roleOf, totalOf, info, transfer, toWallet, records, adjustTrade, adjustAccount, resetAccount, setWhatsapp, rechargeBalance, sellers, adminList, register, updateLicence, removeSeller };
