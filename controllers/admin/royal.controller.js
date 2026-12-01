@@ -543,3 +543,54 @@ exports.removeBd = bdAction("removeBd", async (req) => {
   const r = await bdSvc.removeBd({ actor: roleSvc.actorOf(req), ip: req.ip, userId: req.body?.userId, keepAgencies: req.body?.keepAgencies !== false });
   return { __message: "BD removed.", data: r };
 });
+
+// ───────── App navigation (bottom bar and top header bar) ─────────
+const navSvc = require("../../util/appNav.service");
+const navFiles = (req, names) => Object.fromEntries(names.map((n) => [n, fileOf(req, n)]).filter(([, p]) => p));
+const dropOld = (before, after, names) => {
+  for (const n of names) if (before?.[n] && before[n] !== after?.[n] && !/^https?:/.test(before[n])) deleteFile(before[n]);
+};
+const navWrap = (name, fn) =>
+  wrap(name, async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (error) {
+      if (error instanceof navSvc.AppNavError) {
+        removeUploads(req);
+        return fail(res, error.message);
+      }
+      throw error;
+    }
+  });
+
+exports.appNav = {
+  list: navWrap("appNav.list", async (req, res) => res.status(200).json({ status: true, message: "Success", data: await navSvc.list(req.query.bar || "bottom") })),
+  create: navWrap("appNav.create", async (req, res) => {
+    const item = await navSvc.create(req.body, navFiles(req, ["icon", "activeIcon"]));
+    await roleSvc.audit(roleSvc.actorOf(req), "AppNav.create", "AppNavItem", item._id, { bar: item.bar, label: item.label, screen: item.screen }, req.ip);
+    return res.status(200).json({ status: true, message: "Item added.", data: item });
+  }),
+  update: navWrap("appNav.update", async (req, res) => {
+    const { existing, updated } = await navSvc.update(req.query.id, req.body, navFiles(req, ["icon", "activeIcon"]));
+    dropOld(existing, updated, ["icon", "activeIcon"]);
+    await roleSvc.audit(roleSvc.actorOf(req), "AppNav.update", "AppNavItem", updated._id, { bar: updated.bar, label: updated.label }, req.ip);
+    return res.status(200).json({ status: true, message: "Item saved.", data: updated });
+  }),
+  remove: navWrap("appNav.remove", async (req, res) => {
+    const removed = await navSvc.remove(req.query.id);
+    dropOld(removed, {}, ["icon", "activeIcon"]);
+    await roleSvc.audit(roleSvc.actorOf(req), "AppNav.delete", "AppNavItem", removed._id, { bar: removed.bar, label: removed.label }, req.ip);
+    return res.status(200).json({ status: true, message: "Item deleted.", data: { _id: removed._id } });
+  }),
+  reorder: navWrap("appNav.reorder", async (req, res) => {
+    await navSvc.reorder(req.body?.bar, req.body?.ids);
+    await roleSvc.audit(roleSvc.actorOf(req), "AppNav.reorder", "AppNavItem", null, { bar: req.body?.bar }, req.ip);
+    return res.status(200).json({ status: true, message: "Order saved." });
+  }),
+  style: navWrap("appNav.style", async (req, res) => {
+    const { existing, style } = await navSvc.saveStyle(req.query.bar || req.body?.bar, req.body, navFiles(req, ["backgroundImage"]));
+    dropOld(existing, style, ["backgroundImage"]);
+    await roleSvc.audit(roleSvc.actorOf(req), "AppNav.style", "AppNavStyle", style._id, { bar: style.bar }, req.ip);
+    return res.status(200).json({ status: true, message: "Look saved.", data: style });
+  }),
+};

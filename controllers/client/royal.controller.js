@@ -136,6 +136,9 @@ exports.banners = handle("banners", (req) => {
   return Banner.find(Banner.liveFilter(placement)).sort({ sort: 1, createdAt: -1 }).limit(10).select("title image link").lean();
 });
 
+// ───────── App navigation (bottom bar and top header bar) ─────────
+exports.appNav = handle("appNav", () => require("../../util/appNav.service").appConfig());
+
 // ───────── Exchange (diamonds → coins) ─────────
 exports.exchangeInfo = handle("exchangeInfo", (req) => economySvc.exchangeInfo(me(req)));
 exports.exchange = handle("exchange", async (req) => {

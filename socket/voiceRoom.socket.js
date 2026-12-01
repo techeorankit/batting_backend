@@ -59,11 +59,11 @@ module.exports = (socket) => {
       if (!roomId || !idToken) return fail("roomId and idToken are required.");
 
       const decoded = await (await firebaseAdmin).auth().verifyIdToken(idToken);
-      const user = await User.findOne({ firebaseUid: decoded.uid }).select("_id name image isBlock perks nobilityName svipLevel displayRoles equipped").lean();
+      const user = await User.findOne({ firebaseUid: decoded.uid }).select("_id name image uniqueId specialId isBlock perks nobilityName svipLevel displayRoles equipped").lean();
       if (!user || user.isBlock) return fail("User is not allowed.");
 
       const room = await svc.findRoom(roomId);
-      if (!room || !room.isActive || room.isSuspended) return fail("This room is not available.");
+      if (!room || !room.isActive || room.isSuspended || room.isDemo) return fail("This room is not available.");
 
       //presence row is created by the REST join (password and ban checks live there)
       const member = await VoiceRoomMember.findOneAndUpdate({ roomId: room._id, userId: user._id }, { $set: { socketId: socket.id } }, { new: true }).lean();
@@ -80,13 +80,14 @@ module.exports = (socket) => {
 
       const state = await svc.broadcastState(room._id);
       socket.emit("voiceRoomState", state);
+      const seated = room.seats.some((seat) => String(seat.userId) === String(user._id));
+      if (seated) socket.emit("voicePublisherToken", { token: svc.buildRtcToken(room.channel, member.agoraUid, true) });
       if (room.welcomeMessage) socket.emit("voiceRoomMessage", { type: "system", text: room.welcomeMessage, at: Date.now() });
       socket.to(svc.socketRoom(room._id)).emit("voiceRoomMessage", { type: "join", user: publicLook(user), at: Date.now() });
       //entry effect / vehicle / nobility arrival is shown to everyone, including the user who joined
       const look = publicLook(user);
       if (look.entry || look.vehicle || look.perks.includes("entry_effect") || look.nobilityName) io.in(svc.socketRoom(room._id)).emit("voiceRoomEntry", { user: look, at: Date.now() });
       //demo rooms: recent chat so the newcomer does not walk into a silent room
-      if (room.isDemo) require("../util/voiceRoomDemo").backlog(socket, room._id).catch((e) => console.error("voice demo backlog", e?.message));
     } catch (error) {
       console.error("voiceRoomJoin", error?.message);
       fail("Could not join the room.");
@@ -118,11 +119,23 @@ module.exports = (socket) => {
       const ok = await svc.takeSeat(ctx.room._id, ctx.userId, ctx.agoraUid, seatIndex);
       if (!ok) return fail("This seat is already taken.");
 
-      socket.emit("voicePublisherToken", { token: svc.buildRtcToken(ctx.room.channel, ctx.agoraUid, true), seatIndex });
       await svc.broadcastState(ctx.room._id);
+      socket.emit("voicePublisherToken", { token: svc.buildRtcToken(ctx.room.channel, ctx.agoraUid, true), seatIndex });
     } catch (error) {
       console.error("voiceSeatTake", error?.message);
       fail("Could not take the seat.");
+    }
+  });
+
+  socket.on("voiceTokenRefresh", async () => {
+    try {
+      const ctx = await requireContext();
+      if (!ctx) return;
+      const seated = ctx.room.seats.some((seat) => String(seat.userId) === ctx.userId);
+      socket.emit("voiceRtcToken", { token: svc.buildRtcToken(ctx.room.channel, ctx.agoraUid, seated) });
+    } catch (error) {
+      console.error("voiceTokenRefresh", error?.message);
+      fail("Could not refresh voice connection.");
     }
   });
 
@@ -227,8 +240,8 @@ module.exports = (socket) => {
       const ok = await svc.takeSeat(ctx.room._id, userId, member.agoraUid, seatIndex);
       if (!ok) return fail("Seat was taken, try again.");
 
-      if (member.socketId) io.to(member.socketId).emit("voicePublisherToken", { token: svc.buildRtcToken(ctx.room.channel, member.agoraUid, true), seatIndex });
       await svc.broadcastState(ctx.room._id);
+      if (member.socketId) io.to(member.socketId).emit("voicePublisherToken", { token: svc.buildRtcToken(ctx.room.channel, member.agoraUid, true), seatIndex });
     } catch (error) {
       console.error("voiceMicApprove", error?.message);
       fail("Could not approve.");
@@ -348,7 +361,6 @@ module.exports = (socket) => {
         totalCoin: result.totalCoin,
         at: Date.now(),
       });
-      if (ctx.room.isDemo) require("../util/voiceRoomDemo").react(ctx.room._id, "gift", ctx.name, result.receiver._id);
       if (ctx.room.pk?.endsAt) {
         const pk = extras.pkState(await VoiceRoom.findById(ctx.room._id).select("pk").lean());
         if (pk) io.in(svc.socketRoom(ctx.room._id)).emit("voiceRoomPk", pk);
@@ -363,7 +375,9 @@ module.exports = (socket) => {
   socket.on("disconnect", async () => {
     const ctx = socket.data.voice;
     if (!ctx) return;
-    //only removes presence held by this socket; a fast reconnect re-binds with voiceRoomJoin
-    await svc.leaveRoom(ctx.roomObjectId, ctx.userId, socket.id).catch((e) => console.error("voice disconnect", e?.message));
+    // Keep the seat briefly so a reconnect can rebind without another password.
+    setTimeout(() => {
+      svc.leaveRoom(ctx.roomObjectId, ctx.userId, socket.id).catch((e) => console.error("voice disconnect", e?.message));
+    }, 20000).unref?.();
   });
 };

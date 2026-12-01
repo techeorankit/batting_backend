@@ -47,7 +47,6 @@ Promise.all([
   //a video live cannot outlive its broadcaster's connection
   VoiceRoom.updateMany({ mode: "video", isActive: true }, { $set: { isActive: false } }),
 ])
-  .then(() => require("./util/voiceRoomDemo").start())
   .catch((error) => console.error("Voice room presence reset failed:", error?.message));
 
 io.on("connection", async (socket) => {

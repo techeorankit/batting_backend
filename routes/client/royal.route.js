@@ -81,6 +81,7 @@ route.get("/userLevels", ...guard, async (req, res) => {
 //Official notices
 route.get("/announcements", ...guard, C.announcements);
 route.get("/banners", ...guard, C.banners);
+route.get("/appNav", ...guard, C.appNav);
 
 //Exchange, lucky wheel, BD centre, host complaint, owner contact
 route.get("/exchange/info", ...guard, C.exchangeInfo);

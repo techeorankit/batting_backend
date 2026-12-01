@@ -105,6 +105,11 @@ exports.updateSetting = async (req, res) => {
     setting.minCoinsForHostPayout = req.body.minCoinsForHostPayout ? Number(req.body.minCoinsForHostPayout) : setting.minCoinsForHostPayout;
     setting.minCoinsForAgencyPayout = req.body.minCoinsForAgencyPayout ? Number(req.body.minCoinsForAgencyPayout) : setting.minCoinsForAgencyPayout;
     setting.maxFreeChatMessages = req.body.maxFreeChatMessages ? Number(req.body.maxFreeChatMessages) : setting.maxFreeChatMessages;
+    if (req.body.liveGuestSeats !== undefined && req.body.liveGuestSeats !== null && req.body.liveGuestSeats !== "") {
+      const n = Math.round(Number(req.body.liveGuestSeats));
+      if (!Number.isFinite(n) || n < 1 || n > 8) return res.status(200).json({ status: false, message: "Live guest seats must be between 1 and 8." });
+      setting.liveGuestSeats = n;
+    }
 
     if ("androidAppVersion" in req.body) {
       setting.androidAppVersion = req.body.androidAppVersion.trim();

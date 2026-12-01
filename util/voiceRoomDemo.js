@@ -1,10 +1,4 @@
-//Demo voice rooms (created by scripts/seedRoyalDemo.js): keeps the seeded cast on its seats and,
-//only while at least one real user is in the room, plays chat lines, gift animations, entries and
-//speech: a seated cast member "talks" by sending listeners a short recorded clip
-//(scripts/seed-assets/voices, served from storage/seed/voices) that the app plays on that seat.
-//Everything here is display only: no coins move and nothing is written except seat presence.
-const fs = require("fs");
-const path = require("path");
+// Demo rooms retain their simulated chat and seated cast without recorded speech.
 const VoiceRoom = require("../models/voiceRoom.model");
 const VoiceRoomMember = require("../models/voiceRoomMember.model");
 const User = require("../models/user.model");
@@ -14,9 +8,6 @@ const svc = require("./voiceRoom.service");
 const LOOP_MS = 500;
 const CACHE_MS = 60 * 1000;
 const BACKLOG = 8;
-const VOICE_SOURCE = path.join(__dirname, "..", "scripts", "seed-assets", "voices");
-const VOICE_DIR = path.join(__dirname, "..", "storage", "seed", "voices");
-
 const LINES = [
   "Hello everyone 👋", "Good evening family ❤️", "Mic pe aao koi gaana sunao 🎤", "Kya scene hai aaj? 😄", "Welcome welcome 🌹",
   "Aaj room full hai 🔥", "Host ki awaaz bahut sweet hai 🥰", "Koi Arijit ka gaana gao please", "Haha 😂😂", "Sab log follow kar lo room ko ✨",
@@ -32,39 +23,17 @@ const THANKS = ["Thank you {name} 🥰", "Wow {name}, thank you for the gift �
 
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-const chance = (p) => Math.random() < p;
 const fill = (template, name) => template.replace("{name}", name || "friend");
 
-const state = new Map(); //roomObjectId -> { cast: [User], nextAt, talkAt, lastSpeaker, recentClips, history: [] }
+const state = new Map(); //roomObjectId -> { cast: [User], nextAt, history: [] }
 let gifts = [];
-let clips = { female: [], male: [] }; //manifest entries per gender
 let loadedAt = 0;
 let timer = null;
-
-//publishes the bundled clips under /storage and reads their manifest; rooms stay silent without it
-const loadVoices = () => {
-  try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(VOICE_SOURCE, "manifest.json"), "utf8"));
-    fs.mkdirSync(VOICE_DIR, { recursive: true });
-    for (const c of manifest) {
-      const target = path.join(VOICE_DIR, c.file);
-      const source = path.join(VOICE_SOURCE, c.file);
-      //copy new clips and ones that were regenerated since the last start
-      if (!fs.existsSync(target) || fs.statSync(target).size !== fs.statSync(source).size) fs.copyFileSync(source, target);
-    }
-    clips = { female: manifest.filter((c) => c.gender === "female"), male: manifest.filter((c) => c.gender === "male") };
-  } catch (error) {
-    console.error("voice demo clips unavailable:", error?.message);
-  }
-};
-
-//the same person always has the same voice
-const personaOf = (userId) => [...String(userId)].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % 4;
 
 const loadCast = async () => {
   const rooms = await VoiceRoom.find({ isDemo: true, isActive: true, isSuspended: false }).select("_id +demoCast").lean();
   const ids = [...new Set(rooms.flatMap((r) => (r.demoCast || []).map((c) => String(c.userId))))];
-  const users = await User.find({ _id: { $in: ids }, isBlock: false }).select("_id name image gender perks nobilityName svipLevel displayRoles equipped").lean();
+  const users = await User.find({ _id: { $in: ids }, isBlock: false }).select("_id name image uniqueId specialId gender perks nobilityName svipLevel displayRoles equipped").lean();
   const byId = new Map(users.map((u) => [String(u._id), u]));
 
   const live = new Set();
@@ -76,15 +45,12 @@ const loadCast = async () => {
     state.set(key, {
       cast,
       nextAt: prev?.nextAt || Date.now() + rand(3000, 8000),
-      talkAt: prev?.talkAt || Date.now() + rand(1500, 4000),
-      lastSpeaker: prev?.lastSpeaker || null,
-      recentClips: prev?.recentClips || [],
       history: prev?.history || [],
     });
   }
   for (const key of state.keys()) if (!live.has(key)) state.delete(key);
 
-  gifts = await Gift.find({ isDelete: false, coin: { $lte: 2000 } }).select("_id title coin image type svgaImage").lean();
+  gifts = await Gift.find({ isDelete: false, coin: { $lte: 2000 } }).select("_id title name coin image type svgaImage giftCategoryId").populate("giftCategoryId", "name").lean();
   loadedAt = Date.now();
 };
 
@@ -144,7 +110,7 @@ const playOne = async (roomKey, s) => {
     io.in(svc.socketRoom(roomKey)).emit("voiceRoomGift", {
       sender: { _id: user._id, name: user.name, image: user.image },
       receiver: { _id: receiver._id, name: receiver.name, image: receiver.image },
-      gift,
+      gift: { ...gift, title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift" },
       giftCount,
       totalCoin: gift.coin * giftCount,
       at: Date.now(),
@@ -165,77 +131,23 @@ const playOne = async (roomKey, s) => {
   say(roomKey, user, pick(LINES));
 };
 
-//one seated, unmuted cast member says a line; returns how long it lasts (0 when nobody can talk)
-const talkOne = async (roomKey, s) => {
-  const room = await VoiceRoom.findById(roomKey).select("seats").lean();
-  if (!room) return 0;
-  const byId = new Map(s.cast.map((u) => [String(u._id), u]));
-  const speakers = room.seats.filter((seat) => seat.userId && byId.has(String(seat.userId)) && !seat.isMuted && !seat.isSelfMuted);
-  if (!speakers.length) return 0;
-
-  //conversations bounce between people: avoid the same voice twice in a row when someone else can answer
-  const others = speakers.filter((seat) => String(seat.userId) !== s.lastSpeaker);
-  const seat = pick(others.length ? others : speakers);
-  const user = byId.get(String(seat.userId));
-  const gender = user.gender === "female" ? "female" : "male";
-  const persona = personaOf(user._id);
-  const lines = clips[gender].filter((c) => c.persona === persona && (c.kind || "line") === "line");
-  const options = lines.filter((c) => !s.recentClips.includes(c.line + gender));
-  const clip = pick(options.length ? options : lines);
-  if (!clip) return 0;
-
-  s.lastSpeaker = String(user._id);
-  s.recentClips.push(clip.line + gender);
-  if (s.recentClips.length > 12) s.recentClips.shift();
-  speak(roomKey, user, seat, clip, "main");
-
-  //someone else reacts ("haan haan", "hahaha") over the end of the line or right after it, like a real group
-  const listenersOnMic = speakers.filter((other) => String(other.userId) !== String(user._id));
-  if (listenersOnMic.length && chance(0.5)) {
-    const other = pick(listenersOnMic);
-    const otherUser = byId.get(String(other.userId));
-    const otherGender = otherUser.gender === "female" ? "female" : "male";
-    const reaction = pick(clips[otherGender].filter((c) => c.kind === "react" && c.persona === personaOf(otherUser._id)));
-    if (reaction) setTimeout(() => speak(roomKey, otherUser, other, reaction, "react"), Math.round(clip.ms * (0.6 + Math.random() * 0.45)));
-  }
-  return clip.ms;
-};
-
-const speak = (roomKey, user, seat, clip, layer) =>
-  io.in(svc.socketRoom(roomKey)).emit("voiceRoomDemoVoice", {
-    userId: user._id,
-    agoraUid: seat.agoraUid,
-    seatIndex: seat.index,
-    url: `storage/seed/voices/${clip.file}`,
-    durationMs: clip.ms,
-    layer, //"main" line or a short "react" that may overlap it
-    at: Date.now(),
-  });
-
 const loop = async () => {
   if (Date.now() - loadedAt > CACHE_MS) await loadCast();
   const now = Date.now();
   for (const [roomKey, s] of state) {
-    if (now < s.nextAt && now < s.talkAt) continue;
+    if (now < s.nextAt) continue;
     if ((await listeners(roomKey)) === 0) {
       s.nextAt = now + rand(4000, 11000);
-      s.talkAt = now + rand(1500, 4000);
       continue;
     }
     if (now >= s.nextAt) {
       s.nextAt = now + rand(4000, 11000);
       await playOne(roomKey, s);
     }
-    if (now >= s.talkAt) {
-      const ms = clips.female.length || clips.male.length ? await talkOne(roomKey, s) : 0;
-      //quick back-and-forth most of the time, with the odd quiet moment
-      s.talkAt = now + ms + (chance(0.75) ? rand(500, 2200) : rand(4000, 9000));
-    }
   }
 };
 
 const start = async () => {
-  loadVoices();
   await restore();
   await loadCast();
   if (!timer) {

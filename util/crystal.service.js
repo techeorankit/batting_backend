@@ -114,6 +114,23 @@ const myAgency = async (userId) => {
   };
 };
 
+/**
+ * Who may withdraw (profile Withdraw, transfer to a seller / agent, official withdraw): users who created or joined an
+ * agency (guild owner, member or agency host). Coin sellers always may, they are how others get paid. The admin can switch
+ * the rule off (User Salary → settings).
+ */
+const NO_AGENCY = "Join or create an agency to withdraw.";
+const withdrawAccess = async (userId) => {
+  const c = await getConfig();
+  if (c.withdrawNeedsAgency === false) return { allowed: true, reason: "" };
+  const [agency, seller] = await Promise.all([myAgency(userId), User.exists({ _id: userId, displayRoles: { $in: SELLER_ROLES } })]);
+  return agency || seller ? { allowed: true, reason: "" } : { allowed: false, reason: NO_AGENCY };
+};
+const requireWithdrawAccess = async (userId) => {
+  const a = await withdrawAccess(userId);
+  if (!a.allowed) throw new CrystalError(a.reason);
+};
+
 /** "My Host Agent": the owner of the user's agency (not the user themself) */
 const agentOf = async (userId) => {
   const a = await myAgency(userId);
@@ -164,12 +181,13 @@ const superSellers = async () => {
 // ───────── App ─────────
 
 const wallet = async (userId) => {
-  const [user, r, agency, methods, pending] = await Promise.all([
+  const [user, r, agency, methods, pending, access] = await Promise.all([
     User.findById(userId).select("crystals").lean(),
     rates(),
     myAgency(userId),
     PaymentMethod.find({ isActive: true }).sort({ createdAt: 1 }).select("_id name image details").lean(),
     CrystalWithdraw.findOne({ userId, status: "pending" }).select("_id crystals usd paymentMethod createdAt").lean(),
+    withdrawAccess(userId),
   ]);
   const crystals = user?.crystals || 0;
   return {
@@ -181,6 +199,8 @@ const wallet = async (userId) => {
     agency: agency ? { id: agency.id, name: agency.name, image: agency.image, owner: agency.owner, isOwner: agency.isOwner } : null,
     paymentMethods: methods,
     pendingWithdraw: pending,
+    withdrawAllowed: access.allowed,
+    withdrawBlockedReason: access.reason,
   };
 };
 
@@ -204,6 +224,7 @@ const recharge = async ({ userId, crystals, requestId }) => {
 const transfer = async ({ userId, toUserId, toId, agencyId, channel, crystals, requestId }) => {
   if (!validRequestId(requestId)) throw new CrystalError("requestId is required.");
   if (!["seller", "agent"].includes(channel)) throw new CrystalError("Choose who to withdraw with.");
+  await requireWithdrawAccess(userId);
   let to;
   if (channel === "agent") {
     const mine = await myAgency(userId);
@@ -240,6 +261,7 @@ const withdraw = async ({ userId, crystals, paymentMethodId, paymentDetails, bil
   if (!validRequestId(requestId)) throw new CrystalError("requestId is required.");
   const n = amountOf(crystals);
   const r = await rates();
+  await requireWithdrawAccess(userId);
   if (istDay() < r.withdrawFromDay) throw new CrystalError(`Withdrawals can be made from the ${r.withdrawFromDay}th of each month.`);
   if (n < r.minWithdraw) throw new CrystalError(`Minimum is ${r.minWithdraw.toLocaleString("en-US")} crystals.`);
   let methodName;
@@ -506,6 +528,7 @@ const sellerReceived = async ({ q = "", from = "", to = "", page = 1, limit = 50
 
 module.exports = {
   CrystalError,
+  withdrawAccess,
   sellerOverview,
   sellerPay,
   sellerHistory,

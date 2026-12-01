@@ -94,8 +94,6 @@ exports.fetchChatList = async (req, res) => {
       },
       { $unwind: { path: "$chat", preserveNullAndEmptyArrays: false } },
       { $sort: { "chat.createdAt": -1 } },
-      { $skip: (start - 1) * limit },
-      { $limit: limit },
       {
         $lookup: {
           from: "hosts",
@@ -115,6 +113,9 @@ exports.fetchChatList = async (req, res) => {
         },
       },
       { $unwind: { path: "$host", preserveNullAndEmptyArrays: false } },
+      { $match: { "host.isFake": { $ne: true } } },
+      { $skip: (start - 1) * limit },
+      { $limit: limit },
       {
         $lookup: {
           from: "chats",

@@ -99,7 +99,7 @@ exports.STATUS_OF_REPORT = {
 };
 
 //mic layouts: 10 (2+4+4), 12 (4x3), 15 (5x3), 20 (5x4); 8 and 16 kept for older rooms
-exports.VOICE_ROOM_SEAT_COUNTS = [8, 10, 12, 15, 16, 20];
+exports.VOICE_ROOM_SEAT_COUNTS = [4, 8, 10, 12, 15, 16, 20];
 
 exports.VOICE_ROOM_ROLE = {
   OWNER: "owner",

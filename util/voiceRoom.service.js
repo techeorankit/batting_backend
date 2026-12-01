@@ -21,6 +21,8 @@ const publicLook = (u) => ({
   _id: u._id,
   name: u.name,
   image: u.image,
+  uniqueId: u.uniqueId || "",
+  specialId: u.specialId || "",
   perks: u.perks || [],
   nobilityName: u.nobilityName || "",
   svipLevel: u.svipLevel || 0,
@@ -71,6 +73,9 @@ const generateRoomId = async () => {
   }
   throw new Error("Could not generate a unique room id");
 };
+
+//guest seats in a camera live (admin setting, 1–8, default 4); the broadcaster sits on seat 0 on top of these
+const liveGuestSeats = () => Math.min(8, Math.max(1, Math.round(Number(global.settingJSON?.liveGuestSeats)) || 4));
 
 const emptySeats = (count) => Array.from({ length: count }, (_, index) => ({ index, userId: null, agoraUid: 0, isLocked: false, isMuted: false, isSelfMuted: false }));
 
@@ -230,11 +235,11 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
   const count = Math.floor(Number(giftCount));
   if (!Number.isFinite(count) || count < 1 || count > 999) throw new VoiceGiftError("Invalid gift count.");
   if (!requestId || typeof requestId !== "string" || requestId.length > 64) throw new VoiceGiftError("requestId is required.");
-  if (String(senderId) === String(receiverId)) throw new VoiceGiftError("You cannot send a gift to yourself.");
+  const selfGift = String(senderId) === String(receiverId);
   if (!mongoose.Types.ObjectId.isValid(giftId) || !mongoose.Types.ObjectId.isValid(receiverId)) throw new VoiceGiftError("Invalid gift or receiver.");
 
   const [gift, receiver, receiverMember, existing] = await Promise.all([
-    Gift.findOne({ _id: giftId, isDelete: false }).select("_id title coin image type svgaImage").lean(),
+    Gift.findOne({ _id: giftId, isDelete: false }).select("_id title name coin image type svgaImage giftCategoryId").populate("giftCategoryId", "name").lean(),
     User.findById(receiverId).select("_id name image isHost hostId").lean(),
     VoiceRoomMember.exists({ roomId: room._id, userId: receiverId }),
     History.findOne({ userId: senderId, requestId }).select("_id").lean(),
@@ -245,7 +250,7 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
   if (!receiver || !receiverMember) throw new VoiceGiftError("The receiver is not in this room.");
 
   const totalCoin = Math.abs(Math.round(gift.coin)) * count;
-  const host = receiver.isHost && receiver.hostId ? await Host.findById(receiver.hostId).select("_id agencyId isBlock").lean() : null;
+  const host = !selfGift && receiver.isHost && receiver.hostId ? await Host.findById(receiver.hostId).select("_id agencyId isBlock").lean() : null;
 
   const adminRate = Number(settingJSON?.adminCommissionRate || 0);
   const adminShare = host ? Math.round((totalCoin * adminRate) / 100) : 0;
@@ -303,7 +308,7 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
   await Promise.all([
     //non-host receivers earn diamonds (exchangeable for coins); hosts are paid in host coins below
     (async () => {
-      const pct = host ? 0 : Number((await require("./royalConfig").getConfig()).giftDiamondPercent || 0);
+      const pct = host || selfGift ? 0 : Number((await require("./royalConfig").getConfig()).giftDiamondPercent || 0);
       const diamonds = Math.floor((totalCoin * pct) / 100);
       await User.updateOne({ _id: receiver._id }, { $inc: { charm: totalCoin, ...(diamonds > 0 ? { diamonds } : {}) } });
     })(),
@@ -319,12 +324,12 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
 
   //social side effects; failures must not undo a gift that is already paid for
   await Promise.all([
-    require("./cp.service").addPoints(senderId, receiver._id, totalCoin),
+    selfGift ? null : require("./cp.service").addPoints(senderId, receiver._id, totalCoin),
     require("./family.service").addContribution(senderId, totalCoin),
-    require("./roomExtras.service").addPkScore(room._id, receiver._id, totalCoin),
+    selfGift ? null : require("./roomExtras.service").addPkScore(room._id, receiver._id, totalCoin),
   ]).catch((error) => console.error("gift side effects", error?.message));
 
-  return { duplicate: false, gift, receiver, totalCoin, count, senderCoin: debit.coin };
+  return { duplicate: false, gift: { ...gift, title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift" }, receiver, totalCoin, count, senderCoin: debit.coin };
 };
 
 //new mic layout: people keep their seat when it still exists, others move to a free seat (or the audience)
@@ -350,6 +355,7 @@ module.exports = {
   verifyPassword,
   generateRoomId,
   emptySeats,
+  liveGuestSeats,
   roomLevel,
   roleOf,
   isModerator,

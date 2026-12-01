@@ -31,6 +31,7 @@ const MODULES = {
   SALARY: "Salary",
   VERIFY: "Official Verify",
   GAMES: "Games",
+  APP_NAV: "App Navigation",
 };
 
 /**

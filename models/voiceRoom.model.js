@@ -49,7 +49,9 @@ const voiceRoomSchema = new mongoose.Schema(
     passwordHash: { type: String, default: "", select: false },
     isPasswordProtected: { type: Boolean, default: false },
 
-    seatCount: { type: Number, enum: VOICE_ROOM_SEAT_COUNTS, default: 8 },
+    //party rooms are checked against VOICE_ROOM_SEAT_COUNTS by their controllers;
+    //a video live has 1 broadcaster seat + setting.liveGuestSeats guest seats
+    seatCount: { type: Number, default: 8, min: 2, max: Math.max(...VOICE_ROOM_SEAT_COUNTS) },
     seats: { type: [seatSchema], default: [] },
 
     channel: { type: String, unique: true },

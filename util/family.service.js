@@ -129,7 +129,7 @@ const detail = async ({ familyId, viewerId }) => {
     .sort({ participantCount: -1 })
     .limit(10)
     .select("roomId name coverImage participantCount isPasswordProtected ownerId mode")
-    .populate("ownerId", "_id name image")
+    .populate("ownerId", "_id name image uniqueId specialId")
     .lean();
   return {
     family: withLevel(family, levels),

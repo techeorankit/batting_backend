@@ -77,6 +77,7 @@ const settingSchema = new mongoose.Schema(
     audioPrivateCallRate: { type: Number, default: 0 },
 
     maxFreeChatMessages: { type: Number, default: 0 }, //maximum free messages allowed
+    liveGuestSeats: { type: Number, default: 4, min: 1, max: 8 }, //guest seats in a camera live (the broadcaster is not counted)
     chatInteractionRate: { type: Number, default: 0 },
 
     isAutoMessageEnabled: { type: Boolean, default: false },

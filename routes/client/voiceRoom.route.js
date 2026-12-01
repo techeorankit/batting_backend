@@ -18,6 +18,7 @@ const guard = [checkAccessWithSecretKey(), validateUserToken];
 
 route.post("/createVoiceRoom", ...guard, VoiceRoomController.createVoiceRoom);
 route.get("/listVoiceRooms", ...guard, VoiceRoomController.listVoiceRooms);
+route.get("/searchAll", ...guard, VoiceRoomController.searchAll);
 route.get("/myVoiceRoom", ...guard, VoiceRoomController.myVoiceRoom);
 route.post("/joinVoiceRoom", ...guard, VoiceRoomController.joinVoiceRoom);
 route.post("/leaveVoiceRoom", ...guard, VoiceRoomController.leaveVoiceRoom);

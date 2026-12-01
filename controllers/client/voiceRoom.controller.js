@@ -113,6 +113,8 @@ exports.startLive = async (req, res) => {
     }
 
     const title = cleanText(req.body?.title, MAX_TEXT.name) || `${user.name || "Dream"} is live`;
+    //seat 0 is the broadcaster; the guest seats come from the admin setting (default 4)
+    const liveSeatCount = svc.liveGuestSeats() + 1;
     const session = {
       name: title,
       announcement: cleanText(req.body?.announcement, MAX_TEXT.announcement),
@@ -124,7 +126,8 @@ exports.startLive = async (req, res) => {
       peakViewers: 0,
       liveStartedAt: new Date(),
       lastActiveAt: new Date(),
-      seats: svc.emptySeats(8),
+      seatCount: liveSeatCount,
+      seats: svc.emptySeats(liveSeatCount),
     };
 
     let room = await VoiceRoom.findOne({ ownerId: userId, mode: "video" });
@@ -135,7 +138,7 @@ exports.startLive = async (req, res) => {
       await room.save();
     } else {
       const roomId = await svc.generateRoomId();
-      room = await VoiceRoom.create({ ...session, roomId, ownerId: userId, mode: "video", seatCount: 8, channel: `live_${roomId}` });
+      room = await VoiceRoom.create({ ...session, roomId, ownerId: userId, mode: "video", seatCount: liveSeatCount, channel: `live_${roomId}` });
     }
 
     notifyFollowersLive(room, user).catch((error) => console.error("live push", error?.message));
@@ -156,13 +159,14 @@ exports.listVoiceRooms = async (req, res) => {
     const search = cleanText(req.query.search, 40);
 
     //hidden rooms (admin Room list) stay reachable by link but are not listed
-    const filter = { isActive: true, isSuspended: false, isHidden: { $ne: true }, mode: req.query.mode === "video" ? "video" : { $ne: "video" } };
+    const filter = { isActive: true, isSuspended: false, isDemo: { $ne: true }, isHidden: { $ne: true }, mode: req.query.mode === "video" ? "video" : { $ne: "video" } };
     if (tab === "country" && country) filter.country = country;
     if (tab === "recommend") filter.isRecommended = true;
     if (category) filter.category = category;
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      filter.$or = [{ name: { $regex: escaped, $options: "i" } }, { roomId: search }];
+      const owners = await User.find({ $or: [{ specialId: search }, { uniqueId: search, $or: [{ specialId: "" }, { specialId: null }] }] }).select("_id").lean();
+      filter.$or = [{ name: { $regex: escaped, $options: "i" } }, { roomId: search }, { ownerId: { $in: owners.map((owner) => owner._id) } }];
     }
 
     //pinned rooms first (latest pin on top), then recommended, then the tab order
@@ -208,7 +212,7 @@ exports.joinVoiceRoom = async (req, res) => {
     const { roomId, password } = req.body || {};
 
     const room = await svc.findRoom(roomId).select("+passwordHash");
-    if (!room || !room.isActive || room.isSuspended) return res.status(200).json({ status: false, message: "This room is not available." });
+    if (!room || !room.isActive || room.isSuspended || room.isDemo) return res.status(200).json({ status: false, message: "This room is not available." });
 
     if (room.bannedUserIds.some((b) => String(b) === String(userId))) {
       return res.status(200).json({ status: false, message: "You are banned from this room." });
@@ -350,8 +354,8 @@ exports.closeVoiceRoom = async (req, res) => {
 //flat gift catalogue for the in-room gift panel
 exports.voiceRoomGifts = async (req, res) => {
   try {
-    const gifts = await Gift.find({ isDelete: false }).select("title type image svgaImage coin giftCategoryId").sort({ coin: 1 }).lean();
-    return res.status(200).json({ status: true, message: "Gifts fetched.", data: gifts });
+    const gifts = await Gift.find({ isDelete: false }).select("title name type image svgaImage coin giftCategoryId").populate("giftCategoryId", "name").sort({ coin: 1 }).lean();
+    return res.status(200).json({ status: true, message: "Gifts fetched.", data: gifts.map((gift) => ({ ...gift, title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift" })) });
   } catch (error) {
     console.error("voiceRoomGifts", error);
     return res.status(500).json({ status: false, message: "Internal Server Error" });
@@ -402,6 +406,179 @@ exports.voiceRanking = async (req, res) => {
     return res.status(200).json({ status: true, message: "Ranking fetched.", type, data: users });
   } catch (error) {
     console.error("voiceRanking", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
+//one search box for the whole app: people (profile ID / pretty ID / name), party rooms and camera lives
+//(room ID / name / the owner's ID or name). IDs match from the start as the user types; exact IDs rank first.
+//Every person comes with a trace: the room or live they are in right now, the seat they sit on (or
+//listening), their role there, and their own party room and live. Every room lists who sits on which seat.
+//Paging: type=users|party|live with start (1-based) and limit; type=all returns the first few of each.
+const SEARCH_CANDIDATES = 500;
+const ROOM_SEARCH_FIELDS = "roomId name announcement coverImage theme category country language isPasswordProtected seatCount participantCount giftCoins ownerId admins mode liveStartedAt createdAt isPinned isRecommended verified seats isHidden";
+
+const shownIdOf = (u) => String(u?.specialId || u?.uniqueId || "");
+const brief = (u) => (u ? { _id: u._id, name: u.name || "", image: u.image || "", uniqueId: u.uniqueId || "", specialId: u.specialId || "", shownId: shownIdOf(u) } : null);
+const roleIn = (room, userId) => {
+  const id = String(userId);
+  if (String(room.ownerId?._id || room.ownerId) === id) return "owner";
+  if ((room.admins || []).some((a) => String(a?._id || a) === id)) return "admin";
+  return "member";
+};
+
+//seats with a person on them, populated with each person's public card
+const seatedOf = (room, byId) =>
+  (room.seats || [])
+    .filter((s) => s.userId)
+    .map((s) => ({ index: s.index, seatNumber: s.index + 1, isMuted: Boolean(s.isMuted || s.isSelfMuted), role: roleIn(room, s.userId), user: brief(byId.get(String(s.userId))) }))
+    .filter((s) => s.user);
+
+exports.searchAll = async (req, res) => {
+  try {
+    const q = cleanText(req.query.q ?? req.query.search, 40);
+    const type = ["users", "party", "live"].includes(String(req.query.type).toLowerCase()) ? String(req.query.type).toLowerCase() : "all";
+    const start = Math.max(1, parseInt(req.query.start) || 1);
+    const limit = type === "all" ? Math.min(10, Math.max(1, parseInt(req.query.limit) || 5)) : Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));
+    const skip = type === "all" ? 0 : (start - 1) * limit;
+    const empty = { query: q, users: [], partyRooms: [], liveRooms: [], totals: { users: 0, party: 0, live: 0 }, hasMore: { users: false, party: false, live: false } };
+    if (!q) return res.status(200).json({ status: true, message: "Search.", data: empty });
+
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const idPrefix = new RegExp(`^${escaped}`, "i");
+    const nameMatch = new RegExp(escaped, "i");
+    const lower = q.toLowerCase();
+    const asObjectId = mongoose.Types.ObjectId.isValid(q) && /^[0-9a-f]{24}$/i.test(q) ? new mongoose.Types.ObjectId(q) : null;
+    const wantUsers = type === "all" || type === "users";
+    const wantParty = type === "all" || type === "party";
+    const wantLive = type === "all" || type === "live";
+
+    //people: their ID, pretty ID, name (or the database id); also used to find the rooms and lives they own
+    const userOr = [{ uniqueId: idPrefix }, { specialId: idPrefix }, { name: nameMatch }];
+    if (asObjectId) userOr.push({ _id: asObjectId });
+    const people = await User.find({ isBlock: { $ne: true }, $or: userOr }).select(`${svc.USER_PUBLIC_FIELDS} isOnline`).limit(SEARCH_CANDIDATES).lean();
+    const userRank = (u) => {
+      const ids = [String(u.specialId || "").toLowerCase(), String(u.uniqueId || "").toLowerCase(), String(u._id)];
+      if (ids.includes(lower)) return 0;
+      if (ids.some((id) => id && id.startsWith(lower))) return 1;
+      if (String(u.name || "").toLowerCase() === lower) return 2;
+      return 3;
+    };
+    people.sort((a, b) => userRank(a) - userRank(b) || (b.isOnline ? 1 : 0) - (a.isOnline ? 1 : 0) || String(a.name).localeCompare(String(b.name)));
+
+    //rooms and lives: room ID, name, the owner, or a person sitting in it
+    let partyAll = [];
+    let liveAll = [];
+    if (wantParty || wantLive) {
+      const peopleIds = people.map((p) => p._id);
+      const roomOr = [
+        { name: nameMatch, isHidden: { $ne: true } },
+        { roomId: idPrefix, isHidden: { $ne: true } },
+        { roomId: q }, //a hidden room is still found by its exact ID
+        { ownerId: { $in: peopleIds }, isHidden: { $ne: true } },
+        { "seats.userId": { $in: peopleIds }, isHidden: { $ne: true } },
+      ];
+      if (asObjectId) roomOr.push({ _id: asObjectId });
+      const filter = { isActive: true, isSuspended: { $ne: true }, isDemo: { $ne: true }, $or: roomOr };
+      if (!wantParty) filter.mode = "video";
+      if (!wantLive) filter.mode = { $ne: "video" };
+      const rooms = await VoiceRoom.find(filter).select(ROOM_SEARCH_FIELDS).populate("ownerId", svc.USER_PUBLIC_FIELDS).limit(SEARCH_CANDIDATES).lean();
+      const roomRank = (r) => {
+        const rid = String(r.roomId || "").toLowerCase();
+        const owner = r.ownerId || {};
+        if (rid === lower || String(r._id) === lower) return 0;
+        if ([String(owner.specialId || "").toLowerCase(), String(owner.uniqueId || "").toLowerCase()].includes(lower)) return 1;
+        if (rid.startsWith(lower)) return 2;
+        return 3;
+      };
+      rooms.sort((a, b) => roomRank(a) - roomRank(b) || (b.participantCount || 0) - (a.participantCount || 0));
+      partyAll = rooms.filter((r) => r.mode !== "video");
+      liveAll = rooms.filter((r) => r.mode === "video");
+    }
+
+    const usersPage = wantUsers ? people.slice(skip, skip + limit) : [];
+    const partyPage = wantParty ? partyAll.slice(skip, skip + limit) : [];
+    const livePage = wantLive ? liveAll.slice(skip, skip + limit) : [];
+
+    //everyone on a seat in the rooms shown
+    const seatedIds = [...partyPage, ...livePage].flatMap((r) => (r.seats || []).filter((s) => s.userId).map((s) => s.userId));
+    const seatedPeople = seatedIds.length ? await User.find({ _id: { $in: seatedIds } }).select(svc.USER_PUBLIC_FIELDS).lean() : [];
+    const seatedById = new Map(seatedPeople.map((u) => [String(u._id), u]));
+    const shapeRoom = (r) => {
+      const { ownerId, seats, admins, isHidden, ...room } = r;
+      const seated = seatedOf(r, seatedById);
+      return { ...room, owner: ownerId, ownerShownId: shownIdOf(ownerId), seated, seatedCount: seated.length, adminCount: (admins || []).length };
+    };
+
+    let users = [];
+    if (usersPage.length) {
+      const ids = usersPage.map((u) => u._id);
+      //where each person is right now (presence or a seat) and the rooms they own
+      const [presence, owned, seatedIn] = await Promise.all([
+        VoiceRoomMember.find({ userId: { $in: ids } }).select("roomId userId joinedAt").lean(),
+        VoiceRoom.find({ ownerId: { $in: ids }, isSuspended: { $ne: true }, isDemo: { $ne: true } }).select("_id roomId name mode isActive participantCount liveStartedAt ownerId isHidden").lean(),
+        VoiceRoom.find({ "seats.userId": { $in: ids }, isActive: true }).select("_id").lean(),
+      ]);
+      const roomIds = [...new Set([...presence.map((p) => String(p.roomId)), ...seatedIn.map((r) => String(r._id))])];
+      const current = roomIds.length
+        ? await VoiceRoom.find({ _id: { $in: roomIds }, isActive: true, isSuspended: { $ne: true }, isHidden: { $ne: true } })
+            .select("_id roomId name mode ownerId admins seats participantCount isPasswordProtected")
+            .populate("ownerId", "name uniqueId specialId image")
+            .lean()
+        : [];
+      const joinedAt = new Map(presence.map((p) => [`${p.userId}:${p.roomId}`, p.joinedAt]));
+      const presentIn = new Map(); //userId -> rooms
+      for (const p of presence) presentIn.set(String(p.userId), [...(presentIn.get(String(p.userId)) || []), String(p.roomId)]);
+
+      users = usersPage.map((u) => {
+        const id = String(u._id);
+        //the room they are in: a seat counts even without a presence row
+        const here = current.filter((r) => (presentIn.get(id) || []).includes(String(r._id)) || (r.seats || []).some((s) => String(s.userId) === id));
+        const trace = here.map((r) => {
+          const seat = (r.seats || []).find((s) => String(s.userId) === id);
+          return {
+            _id: r._id,
+            roomId: r.roomId,
+            name: r.name,
+            mode: r.mode || "audio",
+            isPasswordProtected: Boolean(r.isPasswordProtected),
+            participantCount: r.participantCount || 0,
+            owner: brief(r.ownerId),
+            role: roleIn(r, id),
+            seatIndex: seat ? seat.index : -1,
+            seatNumber: seat ? seat.index + 1 : 0,
+            isMuted: seat ? Boolean(seat.isMuted || seat.isSelfMuted) : false,
+            status: seat ? "seated" : "listening",
+            joinedAt: joinedAt.get(`${id}:${r._id}`) || null,
+          };
+        });
+        const mine = owned.filter((r) => String(r.ownerId) === id);
+        const ownRoom = mine.find((r) => r.mode !== "video");
+        const ownLive = mine.find((r) => r.mode === "video" && r.isActive);
+        const pick = (r) => (r ? { _id: r._id, roomId: r.roomId, name: r.name, mode: r.mode || "audio", isActive: Boolean(r.isActive), participantCount: r.participantCount || 0, isHidden: Boolean(r.isHidden) } : null);
+        const now = trace[0];
+        return {
+          ...u,
+          shownId: shownIdOf(u),
+          trace: { current: trace, ownRoom: pick(ownRoom), ownLive: pick(ownLive) },
+          //flat fields kept for older app builds
+          liveRoomId: ownLive ? String(ownLive._id) : "",
+          inRoomId: now ? String(now._id) : "",
+          inRoomMode: now?.mode || "",
+          inRoomName: now?.name || "",
+        };
+      });
+    }
+
+    const totals = { users: wantUsers ? people.length : 0, party: partyAll.length, live: liveAll.length };
+    const hasMore = { users: wantUsers && skip + limit < totals.users, party: wantParty && skip + limit < totals.party, live: wantLive && skip + limit < totals.live };
+    return res.status(200).json({
+      status: true,
+      message: "Search.",
+      data: { query: q, type, start, limit, users, partyRooms: partyPage.map(shapeRoom), liveRooms: livePage.map(shapeRoom), totals, hasMore },
+    });
+  } catch (error) {
+    console.error("searchAll", error);
     return res.status(500).json({ status: false, message: "Internal Server Error" });
   }
 };

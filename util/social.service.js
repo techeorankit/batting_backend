@@ -150,6 +150,8 @@ const profile = async ({ viewerId, userId }) => {
     isFollowing: Boolean(iFollow),
     //withdrawal is offered to hosts that belong to an agency (shown on their own profile only)
     canWithdraw: isSelf ? await canWithdraw(user) : false,
+    //profile Withdraw button: only after creating or joining an agency (see crystal.service withdrawAccess)
+    showWithdraw: isSelf ? (await require("./crystal.service").withdrawAccess(userId)).allowed : false,
   };
 };
 

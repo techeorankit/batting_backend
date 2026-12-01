@@ -6,6 +6,7 @@ const User = require("../models/user.model");
 const UserFollow = require("../models/userFollow.model");
 const DirectMessage = require("../models/directMessage.model");
 const DmThread = require("../models/dmThread.model");
+const VoiceRoom = require("../models/voiceRoom.model");
 const { notify } = require("./push.service");
 
 class DmError extends Error {}
@@ -100,13 +101,15 @@ const markRead = async ({ me, other }) => {
 const threads = async ({ me, limit = 50 }) => {
   const rows = await DmThread.find({ users: oid(me) }).sort({ lastAt: -1 }).limit(limit).lean();
   const others = rows.map((t) => t.users.find((u) => String(u) !== String(me))).filter(Boolean);
-  const users = await User.find({ _id: { $in: others } }).select(USER_FIELDS).lean();
+  const demoUsers = await VoiceRoom.distinct("demoCast.userId", { isDemo: true });
+  const demoIds = new Set(demoUsers.map(String));
+  const users = await User.find({ _id: { $in: others }, isBlock: false }).select(USER_FIELDS).lean();
   const byId = new Map(users.map((u) => [String(u._id), u]));
   const list = rows
     .map((t) => {
       const other = t.users.find((u) => String(u) !== String(me));
       const user = byId.get(String(other));
-      return user ? { user, lastText: t.lastText, lastAt: t.lastAt, lastFromMe: String(t.lastSenderId) === String(me), unread: (t.unread && t.unread[String(me)]) || 0 } : null;
+      return user && !demoIds.has(String(user._id)) ? { user, lastText: t.lastText, lastAt: t.lastAt, lastFromMe: String(t.lastSenderId) === String(me), unread: (t.unread && t.unread[String(me)]) || 0 } : null;
     })
     .filter(Boolean);
   return { threads: list, unread: list.reduce((s, t) => s + t.unread, 0) };

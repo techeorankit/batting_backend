@@ -54,6 +54,7 @@ const royalConfigSchema = new mongoose.Schema(
     crystalWithdrawFromDay: { type: Number, min: 1, max: 28, default: 1 }, //Official Withdraw opens on this day of the month (India time)
     crystalWithdrawTips: { type: String, trim: true, default: "The staff will complete the withdrawal review within 3 working days.\nTransfer fees are paid by the user.\nTips: The final interpretation of this feature belongs to the official platform." }, //Kind tips on the Official Withdraw screen
     salaryAutoPay: { type: Boolean, default: true }, //settle last month automatically on the 1st (India time)
+    withdrawNeedsAgency: { type: Boolean, default: true }, //Withdraw (profile) only for users who created or joined an agency (coin sellers always)
     cpInviteCoins: { type: Number, min: 0, default: 0 },
 
     //Owner contact screen

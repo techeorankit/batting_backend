@@ -24,6 +24,7 @@ exports.addGift = async (req, res, next) => {
     const giftData = {
       type,
       giftCategoryId,
+      title: String(req.body.title || "").trim(),
       coin: coin,
       image: req.files?.image ? req.files.image[0].path : "",
       svgaImage: type == 3 && req.files?.svgaImage ? req.files.svgaImage[0].path : "",
@@ -53,7 +54,7 @@ exports.modifyGift = async (req, res, next) => {
     }
 
     const [gift, giftCategory] = await Promise.all([
-      Gift.findById(giftId).select("_id giftCategoryId type coin image svgaImage"),
+      Gift.findById(giftId).select("_id giftCategoryId title type coin image svgaImage"),
       giftCategoryId ? GiftCategory.findById(giftCategoryId).select("_id name").lean() : null,
     ]);
 
@@ -67,6 +68,7 @@ exports.modifyGift = async (req, res, next) => {
       return res.status(200).json({ status: false, message: "GiftCategory does not found." });
     }
 
+    if (req.body.title !== undefined) gift.title = String(req.body.title).trim();
     gift.type = req.body.type ? req.body.type : gift.type;
     gift.coin = req.body.coin ? req.body.coin : gift.coin;
     gift.giftCategoryId = req.body.giftCategoryId ? req.body.giftCategoryId : gift.giftCategoryId;
@@ -125,6 +127,7 @@ exports.retrieveGifts = async (req, res, next) => {
           gifts: {
             $push: {
               _id: "$_id",
+              title: "$title",
               type: "$type",
               image: "$image",
               svgaImage: "$svgaImage",

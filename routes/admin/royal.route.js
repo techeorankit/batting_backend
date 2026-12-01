@@ -67,6 +67,15 @@ route.post("/banner/create", checkPermission(MODULES.BANNER), access, art, C.ban
 route.patch("/banner/update", checkPermission(MODULES.BANNER), access, art, C.banner.update);
 route.delete("/banner/delete", checkPermission(MODULES.BANNER), access, C.banner.remove);
 
+//App navigation: bottom bar and top header bar items, their icons and each bar's look
+const navArt = handleUpload(safeUpload({ allowAnimation: true, maxMb: 6 }).fields([{ name: "icon", maxCount: 1 }, { name: "activeIcon", maxCount: 1 }, { name: "backgroundImage", maxCount: 1 }]));
+route.get("/appNav/list", checkPermission(MODULES.APP_NAV), access, C.appNav.list);
+route.post("/appNav/create", checkPermission(MODULES.APP_NAV), access, navArt, C.appNav.create);
+route.patch("/appNav/update", checkPermission(MODULES.APP_NAV), access, navArt, C.appNav.update);
+route.delete("/appNav/delete", checkPermission(MODULES.APP_NAV), access, C.appNav.remove);
+route.patch("/appNav/reorder", checkPermission(MODULES.APP_NAV), access, C.appNav.reorder);
+route.patch("/appNav/style", checkPermission(MODULES.APP_NAV), access, navArt, C.appNav.style);
+
 route.get("/announcement/list", checkPermission(MODULES.ANNOUNCEMENT), access, C.announcement.list);
 route.post("/announcement/create", checkPermission(MODULES.ANNOUNCEMENT), access, art, C.announcement.create);
 route.patch("/announcement/update", checkPermission(MODULES.ANNOUNCEMENT), access, art, C.announcement.update);

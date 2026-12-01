@@ -291,3 +291,51 @@ test("withdraw screens: seller by ID, own agency by ID, billing message, opening
   assert.equal((await crystal.wallet(me._id)).canWithdrawToday, today >= 28);
   await updateConfig({ crystalWithdrawFromDay: 1 });
 });
+
+test("Withdraw needs an agency: blocked without one, open after joining or creating one; sellers always; admin can switch it off", async () => {
+  clearCache();
+  await updateConfig({ withdrawNeedsAgency: true, crystalWithdrawFromDay: 1 });
+  const loner = await user("no-agency");
+  await crystal.credit({ userId: loner._id, crystals: 200000, type: "admin", requestId: rid() });
+  const seller = await user("gate-seller", { displayRoles: ["super_coin_seller"] });
+  await CoinSeller.create({ userId: seller._id, name: "Gate Shop", type: "super" });
+
+  //no agency: the profile hides Withdraw, the wallet says why, transfers and official withdraws are refused
+  assert.deepEqual(await crystal.withdrawAccess(loner._id), { allowed: false, reason: "Join or create an agency to withdraw." });
+  const w = await crystal.wallet(loner._id);
+  assert.equal(w.withdrawAllowed, false);
+  assert.match(w.withdrawBlockedReason, /agency/);
+  await assert.rejects(crystal.transfer({ userId: loner._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() }), /Join or create an agency/);
+  await assert.rejects(crystal.withdraw({ userId: loner._id, crystals: 48000, billing: "UPI x@y", requestId: rid() }), /Join or create an agency/);
+  const social = require("../util/social.service");
+  assert.equal((await social.profile({ viewerId: loner._id, userId: loner._id })).showWithdraw, false);
+  assert.equal(await crystalsOf(loner), 200000, "nothing was taken");
+
+  //coin sellers can always withdraw
+  assert.equal((await crystal.withdrawAccess(seller._id)).allowed, true);
+
+  //joined an agency (guild member): open
+  const fam = await Family.create({ familyId: "GATE1", name: "Gate guild", ownerId: seller._id });
+  await User.updateOne({ _id: loner._id }, { $set: { familyId: fam._id } });
+  assert.equal((await crystal.withdrawAccess(loner._id)).allowed, true);
+  assert.equal((await social.profile({ viewerId: loner._id, userId: loner._id })).showWithdraw, true);
+  await crystal.transfer({ userId: loner._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
+
+  //created an agency (owner): open
+  const founder = await user("founder");
+  const own = await Family.create({ familyId: "GATE2", name: "Founder guild", ownerId: founder._id });
+  await User.updateOne({ _id: founder._id }, { $set: { familyId: own._id } });
+  assert.equal((await crystal.withdrawAccess(founder._id)).allowed, true);
+
+  //a disbanded agency no longer counts
+  await Family.updateOne({ _id: own._id }, { $set: { isDisbanded: true } });
+  assert.equal((await crystal.withdrawAccess(founder._id)).allowed, false);
+
+  //admin switch off: everyone
+  clearCache();
+  await salary.saveSettings({ withdrawNeedsAgency: "false" });
+  assert.equal((await salary.settings()).withdrawNeedsAgency, false);
+  assert.equal((await crystal.withdrawAccess(founder._id)).allowed, true);
+  await salary.saveSettings({ withdrawNeedsAgency: true });
+  clearCache();
+});
