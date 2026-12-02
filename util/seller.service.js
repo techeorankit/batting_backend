@@ -61,7 +61,7 @@ const takeFromPool = async ({ userId, keys, coins, extra = {} }) => {
     set[`_take_${k}`] = { $min: [val(k), left] };
   });
   const apply = Object.fromEntries(keys.map((k) => [ACCOUNTS[k].field, { $subtract: [val(k), `$_take_${k}`] }]));
-  for (const [field, n] of Object.entries(extra)) apply[field] = { $add: [{ $ifNull: [`$${field}`, 0] }, n] };
+  for (const [field, n] of Object.entries(extra)) apply[field] = { $add: [apply[field] || { $ifNull: ["$" + field, 0] }, n] };
   const before = await User.findOneAndUpdate(
     { _id: userId, $expr: { $gte: [total, coins] } },
     [{ $set: set }, { $set: apply }, { $unset: keys.map((k) => `_take_${k}`) }],
@@ -76,6 +76,7 @@ const takeFromPool = async ({ userId, keys, coins, extra = {} }) => {
   }
   const after = { sellerCoins: before.sellerCoins || 0, tradeCoins: before.tradeCoins || 0, coin: (before.coin || 0) + (extra.coin || 0) };
   for (const k of keys) after[ACCOUNTS[k].field] -= taken[k];
+  after.sellerCoins += extra.sellerCoins || 0;
   return { taken, ...after };
 };
 
@@ -137,7 +138,7 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
 
   const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name").lean();
   if (!target) throw new SellerError("No account with this ID.");
-  if (String(target._id) === String(userId)) throw new SellerError("You cannot send coins to yourself.");
+  const self = String(target._id) === String(userId);
 
   //1. claim the request (duplicate taps return the first result)
   let out;
@@ -158,7 +159,7 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
     throw error;
   }
   //2. conditional debit of Balance + Trade Account together: never below zero
-  const debit = await takeFromPool({ userId, keys, coins });
+  const debit = await takeFromPool({ userId, keys, coins, extra: self ? { sellerCoins: coins } : {} });
   if (!debit) {
     await History.deleteOne({ _id: out._id });
     throw new SellerError(`Not enough coins in your ${poolLabel(keys)}.`);
@@ -166,7 +167,7 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
   const used = sourceOf(debit.taken);
   if (used !== source) await History.updateOne({ _id: out._id }, { $set: { paymentGateway: used } });
   //3. credit the customer
-  await User.updateOne({ _id: target._id }, { $inc: { coin: coins, rechargedCoins: coins } });
+  if (!self) await User.updateOne({ _id: target._id }, { $inc: { sellerCoins: coins } });
   await History.create({
     uniqueId: await generateHistoryUniqueId(),
     type: HISTORY_TYPE.SELLER_TRANSFER_IN,

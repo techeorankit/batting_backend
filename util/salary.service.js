@@ -111,7 +111,7 @@ const savePolicy = async (type, body = {}) => {
 
 const settings = async () => {
   const c = await getConfig();
-  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: c.withdrawNeedsAgency !== false };
+  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: true };
 };
 
 const saveSettings = async (body = {}) => {
@@ -125,7 +125,7 @@ const saveSettings = async (body = {}) => {
   if (body.crystalWithdrawFromDay !== undefined) set.crystalWithdrawFromDay = Math.round(num(body.crystalWithdrawFromDay, "Withdraw opens on day", { min: 1, max: 28 }));
   if (body.crystalWithdrawTips !== undefined) set.crystalWithdrawTips = String(body.crystalWithdrawTips).replace(/[\u0000-\u0009\u000b-\u001f]/g, " ").trim().slice(0, 2000);
   if (body.salaryAutoPay !== undefined) set.salaryAutoPay = body.salaryAutoPay === true || body.salaryAutoPay === "true";
-  if (body.withdrawNeedsAgency !== undefined) set.withdrawNeedsAgency = body.withdrawNeedsAgency === true || body.withdrawNeedsAgency === "true";
+  if (body.withdrawNeedsAgency !== undefined) set.withdrawNeedsAgency = true;
   await require("./royalConfig").updateConfig(set);
   return settings();
 };

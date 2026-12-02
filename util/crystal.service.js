@@ -118,15 +118,12 @@ const myAgency = async (userId) => {
 
 /**
  * Who may withdraw (profile Withdraw, transfer to a seller / agent, official withdraw): users who created or joined an
- * agency (guild owner, member or agency host). Coin sellers always may, they are how others get paid. The admin can switch
- * the rule off (User Salary → settings).
+ * agency (guild owner, member or agency host), including coin sellers.
  */
 const NO_AGENCY = "Join or create an agency to withdraw.";
 const withdrawAccess = async (userId) => {
-  const c = await getConfig();
-  if (c.withdrawNeedsAgency === false) return { allowed: true, reason: "" };
-  const [agency, seller] = await Promise.all([myAgency(userId), User.exists({ _id: userId, displayRoles: { $in: SELLER_ROLES } })]);
-  return agency || seller ? { allowed: true, reason: "" } : { allowed: false, reason: NO_AGENCY };
+  const agency = await myAgency(userId);
+  return agency ? { allowed: true, reason: "" } : { allowed: false, reason: NO_AGENCY };
 };
 const requireWithdrawAccess = async (userId) => {
   const a = await withdrawAccess(userId);
@@ -228,7 +225,7 @@ const billingText = (billing) => {
 
 /**
  * Withdraw With Super Coins Seller: the crystals leave the user now and wait in the seller's app (Records → Received). The
- * seller accepts (they get wallet coins, sellerCoinsPerCrystal each) or cancels (the crystals go back). The seller may be the
+ * seller accepts (they get seller Balance coins, sellerCoinsPerCrystal each) or cancels (the crystals go back). The seller may be the
  * user themself.
  */
 const toSeller = async ({ userId, seller, crystals, requestId, rates: r }) => {
@@ -256,7 +253,7 @@ const sellerRequestOf = async (sellerId, id) => {
   return req;
 };
 
-/** the seller accepts: the crystals become wallet coins for the seller */
+/** the seller accepts: the crystals become seller Balance coins for the seller */
 const sellerAccept = async ({ sellerId, id }) => {
   const r = await rates();
   if (!(r.sellerCoinsPerCrystal > 0)) throw new CrystalError("Withdraw With Super Coins Seller is turned off.");
@@ -270,11 +267,12 @@ const sellerAccept = async ({ sellerId, id }) => {
   const c = await coin.credit({
     userId: sellerId,
     amount: coins,
+    account: "sellerCoins",
     requestId: `seller-crystal:${req._id}`,
     type: HISTORY_TYPE.SELLER_CRYSTAL_ACCEPT,
     fields: { receiverUserId: req.userId, price: req.crystals, reason: `${req.crystals} crystals from ${from?.name || "user"} (${from?.specialId || from?.uniqueId || ""})` },
   });
-  return { request: req, coins, coin: c.coin };
+  return { request: req, coins, sellerCoins: c.sellerCoins };
 };
 
 /** the seller cancels: the crystals go back to the user */

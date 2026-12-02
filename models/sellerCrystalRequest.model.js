@@ -1,6 +1,6 @@
 const mongoose = require("mongoose");
 
-//Withdraw With Super Coins Seller: the crystals a user sent wait here until the seller accepts (the seller gets wallet coins)
+//Withdraw With Super Coins Seller: the crystals a user sent wait here until the seller accepts (the seller gets seller Balance coins)
 //or cancels (the crystals go back to the user). The user's crystals are taken when the request is made.
 const sellerCrystalRequestSchema = new mongoose.Schema(
   {
@@ -8,7 +8,7 @@ const sellerCrystalRequestSchema = new mongoose.Schema(
     sellerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, //the super coins seller (may be the user)
     crystals: { type: Number, required: true },
     usd: { type: Number, default: 0 },
-    coins: { type: Number, default: 0 }, //wallet coins the seller got (accepted)
+    coins: { type: Number, default: 0 }, //seller Balance coins the seller got (accepted)
     status: { type: String, enum: ["pending", "accepted", "cancelled"], default: "pending" },
     requestId: { type: String, required: true }, //the user's withdraw request
     handledAt: { type: Date, default: null },

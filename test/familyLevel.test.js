@@ -134,6 +134,14 @@ test("app data: list with levels, detail with Family Star, rooms and members, My
   assert.deepEqual(d.rooms.map((r) => r.name), ["A's room"]);
   assert.equal(d.myRole, "member");
 
+  const memberReport = await family.report({ familyId: f._id, viewerId: a._id, from: "2026-12-01", to: "2026-12-02" });
+  assert.deepEqual([memberReport.memberCount, memberReport.canManage, memberReport.rows.length, memberReport.rows[0].isSelf], [3, false, 1, true]);
+  const ownerReport = await family.report({ familyId: f._id, viewerId: boss._id, from: "2026-12-01", to: "2026-12-02" });
+  assert.equal(ownerReport.rows.length, 3);
+  assert.equal(ownerReport.rows[0].hostSalary, null);
+  await assert.rejects(family.report({ familyId: f._id, viewerId: (await user("Report Stranger"))._id }), /Only agency members/);
+  await assert.rejects(family.report({ familyId: f._id, viewerId: boss._id, from: "bad", to: "2026-12-02" }), /valid date range/);
+
   const mine = await family.myData({ familyId: f._id, viewerId: a._id });
   assert.deepEqual([mine.weekCoins, mine.weekRank, mine.role], [1000, 1, "member"]);
   await assert.rejects(family.myData({ familyId: f._id, viewerId: (await user("Stranger"))._id }), /Only members/);

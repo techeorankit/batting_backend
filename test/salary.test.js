@@ -119,6 +119,18 @@ test("a month is paid once: host, agency owner and BD get crystals", async () =>
   assert.deepEqual([again.paid, again.skipped], [0, 2]);
   assert.equal(await crystalsOf(audio.hostUser), Math.round(6.8 * 4800));
 
+  // The agency report uses received gifts, mic time and paid monthly records.
+  const FamilyMember = require("../models/familyMember.model");
+  const family = require("../util/family.service");
+  const audioFamily = await Family.findOne({ agencyId: audio.agency._id }).lean();
+  await FamilyMember.create({ familyId: audioFamily._id, userId: audio.owner._id, role: "owner" });
+  await FamilyMember.create({ familyId: audioFamily._id, userId: audio.hostUser._id, role: "member" });
+  const report = await family.report({ familyId: audioFamily._id, viewerId: audio.owner._id, from: "2026-09-01", to: "2026-09-30" });
+  const hostRow = report.rows.find((x) => String(x.user._id) === String(audio.hostUser._id));
+  assert.deepEqual([hostRow.income, hostRow.minutes, hostRow.activeDays, hostRow.hostSalary, hostRow.agentSalary, hostRow.bdSalary], [85000, 3250, 25, 6.8, 1.2, 0.6]);
+  const partial = await family.report({ familyId: audioFamily._id, viewerId: audio.hostUser._id, from: "2026-09-10", to: "2026-09-10" });
+  assert.deepEqual([partial.rows.length, partial.rows[0].income, partial.rows[0].minutes, partial.rows[0].hostSalary], [1, 85000, 130, null]);
+
   const recs = await salary.records({ month: MONTH });
   assert.equal(recs.total, 2);
   assert.equal(recs.totalUsd, 8.6 + 2.15);
@@ -171,7 +183,7 @@ test("crystals: recharge, withdraw with seller / agent, official withdraw", asyn
   const normal = await user("normal-seller", { displayRoles: ["coin_seller"] });
   await assert.rejects(crystal.transfer({ userId: me._id, toUserId: normal._id, channel: "seller", crystals: 5000, requestId: rid() }), /super coins seller/);
   assert.deepEqual((await crystal.superSellers()).map((s) => s.name), ["seller"]);
-  //the crystals wait in the seller's Received list; accept turns them into wallet coins for the seller
+  //the crystals wait in the seller's Received list; accept turns them into seller Balance coins for the seller
   const sent = await crystal.transfer({ userId: me._id, toUserId: seller._id, channel: "seller", crystals: 5000, requestId: rid() });
   assert.deepEqual([sent.pendingSeller, sent.request.status], [true, "pending"]);
   assert.equal(await crystalsOf(seller), 0);
@@ -181,7 +193,8 @@ test("crystals: recharge, withdraw with seller / agent, official withdraw", asyn
   await assert.rejects(crystal.sellerAccept({ sellerId: agent._id, id: sent.request._id }), /not found/);
   await updateConfig({ sellerCoinsPerCrystal: 2 });
   const acc = await crystal.sellerAccept({ sellerId: seller._id, id: sent.request._id });
-  assert.deepEqual([acc.coins, acc.coin], [10000, 10000]);
+  assert.deepEqual([acc.coins, acc.sellerCoins], [10000, 10000]);
+  assert.deepEqual([(await User.findById(seller._id).lean()).coin, (await User.findById(seller._id).lean()).sellerCoins], [0, 10000]);
   assert.equal((await History.findOne({ userId: seller._id, type: HISTORY_TYPE.SELLER_CRYSTAL_ACCEPT }).lean()).userCoin, 10000);
   await assert.rejects(crystal.sellerAccept({ sellerId: seller._id, id: sent.request._id }), /Already accepted/);
   await assert.rejects(crystal.sellerCancel({ sellerId: seller._id, id: sent.request._id }), /Already accepted/);
@@ -228,10 +241,12 @@ test("admin adds and takes crystals by Dream ID", async () => {
 });
 
 test("Seller Withdraw: sellers holding crystals, paying them, history and received crystals", async () => {
-  const { hostUser: host } = await agencyWithHost("voice");
+  const { hostUser: host, agency } = await agencyWithHost("voice");
   await crystal.credit({ userId: host._id, crystals: 60000, type: "admin", requestId: rid() });
   const seller = await user("pay-seller", { displayRoles: ["super_coin_seller"] });
   await CoinSeller.create({ userId: seller._id, name: "Pay Shop", type: "super" });
+  const family = await Family.findOne({ agencyId: agency._id }).lean();
+  await User.updateOne({ _id: seller._id }, { $set: { familyId: family._id } });
   const sent = await crystal.transfer({ userId: host._id, toUserId: seller._id, channel: "seller", crystals: 50000, requestId: rid() });
   await crystal.sellerAccept({ sellerId: seller._id, id: sent.request._id });
   await crystal.credit({ userId: seller._id, crystals: 50000, type: "admin", requestId: rid() }); //crystals the seller holds (e.g. salary)
@@ -277,6 +292,7 @@ test("withdraw screens: seller by ID, own agency by ID, billing message, opening
   //super coins seller typed by Dream ID
   const seller = await user("id-seller", { displayRoles: ["super_coin_seller"] });
   await CoinSeller.create({ userId: seller._id, name: "ID Shop", type: "super" });
+  await User.updateOne({ _id: seller._id }, { $set: { familyId: fam._id } });
   assert.equal((await crystal.sellerById(seller.uniqueId)).name, "id-seller");
   await assert.rejects(crystal.sellerById(owner.uniqueId), /No super coins seller/);
   const byId = await crystal.transfer({ userId: me._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
@@ -309,7 +325,7 @@ test("withdraw screens: seller by ID, own agency by ID, billing message, opening
   await crystal.handleWithdraw({ id: self.request._id, action: "decline", reason: "test", by: "admin" });
   assert.equal(await crystalsOf(owner), ownerBefore);
 
-  //a super coins seller typing their own seller ID: it waits in their own Received list, accept gives them wallet coins
+  //a super coins seller typing their own seller ID: it waits in their own Received list, accept gives them seller Balance coins
   await crystal.credit({ userId: seller._id, crystals: 5000, type: "admin", requestId: rid() });
   const sellerSelf = await crystal.transfer({ userId: seller._id, toId: seller.uniqueId, channel: "seller", crystals: 5000, requestId: rid() });
   assert.deepEqual([sellerSelf.self, sellerSelf.pendingSeller, await crystalsOf(seller)], [true, true, 0]);
@@ -331,7 +347,7 @@ test("withdraw screens: seller by ID, own agency by ID, billing message, opening
   await updateConfig({ crystalWithdrawFromDay: 1 });
 });
 
-test("Withdraw needs an agency: blocked without one, open after joining or creating one; sellers always; admin can switch it off", async () => {
+test("Withdraw needs an agency: blocked without one, open after joining or creating one; including sellers and regardless of the old admin switch", async () => {
   clearCache();
   await updateConfig({ withdrawNeedsAgency: true, crystalWithdrawFromDay: 1 });
   const loner = await user("no-agency");
@@ -350,8 +366,8 @@ test("Withdraw needs an agency: blocked without one, open after joining or creat
   assert.equal((await social.profile({ viewerId: loner._id, userId: loner._id })).showWithdraw, false);
   assert.equal(await crystalsOf(loner), 200000, "nothing was taken");
 
-  //coin sellers can always withdraw
-  assert.equal((await crystal.withdrawAccess(seller._id)).allowed, true);
+  //coin sellers also need an agency
+  assert.equal((await crystal.withdrawAccess(seller._id)).allowed, false);
 
   //joined an agency (guild member): open
   const fam = await Family.create({ familyId: "GATE1", name: "Gate guild", ownerId: seller._id });
@@ -370,11 +386,11 @@ test("Withdraw needs an agency: blocked without one, open after joining or creat
   await Family.updateOne({ _id: own._id }, { $set: { isDisbanded: true } });
   assert.equal((await crystal.withdrawAccess(founder._id)).allowed, false);
 
-  //admin switch off: everyone
+  //the old admin switch cannot bypass the agency requirement
   clearCache();
   await salary.saveSettings({ withdrawNeedsAgency: "false" });
-  assert.equal((await salary.settings()).withdrawNeedsAgency, false);
-  assert.equal((await crystal.withdrawAccess(founder._id)).allowed, true);
+  assert.equal((await salary.settings()).withdrawNeedsAgency, true);
+  assert.equal((await crystal.withdrawAccess(founder._id)).allowed, false);
   await salary.saveSettings({ withdrawNeedsAgency: true });
   clearCache();
 });

@@ -55,7 +55,8 @@ const spend = async ({ userId, amount, requestId, type, fields = {}, countAsWeal
 };
 
 //credits coins (rewards); idempotent the same way
-const credit = async ({ userId, amount, requestId, type, fields = {} }) => {
+const credit = async ({ userId, amount, requestId, type, fields = {}, account = "coin" }) => {
+  if (!["coin", "sellerCoins"].includes(account)) throw new CoinError("Invalid account.");
   const coins = Math.round(Number(amount));
   if (!Number.isFinite(coins) || coins <= 0) throw new CoinError("Invalid amount.");
   if (!validRequestId(requestId)) throw new CoinError("requestId is required.");
@@ -73,8 +74,8 @@ const credit = async ({ userId, amount, requestId, type, fields = {} }) => {
     if (error?.code === 11000 && error?.keyPattern?.requestId) return { duplicate: true };
     throw error;
   }
-  const user = await User.findByIdAndUpdate(userId, { $inc: { coin: coins } }, { new: true, projection: { coin: 1 } }).lean();
-  return { duplicate: false, coin: user?.coin ?? 0 };
+  const user = await User.findByIdAndUpdate(userId, { $inc: { [account]: coins } }, { new: true, projection: { [account]: 1 } }).lean();
+  return { duplicate: false, [account]: user?.[account] ?? 0 };
 };
 
 module.exports = { CoinError, spend, credit, validRequestId };

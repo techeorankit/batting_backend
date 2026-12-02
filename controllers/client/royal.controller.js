@@ -116,6 +116,7 @@ exports.familyKick = handle("familyKick", (req) => familySvc.kick({ userId: me(r
 exports.familySetAdmin = handle("familySetAdmin", (req) => familySvc.setAdmin({ userId: me(req), memberUserId: req.body?.userId, isAdmin: req.body?.isAdmin === true }));
 exports.familyUpdate = handle("familyUpdate", (req) => familySvc.update({ userId: me(req), name: req.body?.name, announcement: req.body?.announcement, image: filePath(req.file), familyType: req.body?.familyType }));
 exports.familyMyData = handle("familyMyData", (req) => familySvc.myData({ familyId: req.query.familyId, viewerId: me(req) }));
+exports.familyReport = handle("familyReport", (req) => familySvc.report({ familyId: req.query.familyId, viewerId: me(req), from: req.query.from, to: req.query.to }));
 exports.familyStars = handle("familyStars", (req) => familySvc.starRanking(req.query.familyId, 100));
 exports.familyRecords = handle("familyRecords", (req) => familySvc.records({ familyId: req.query.familyId, ...page(req.query) }));
 exports.familyRules = handle("familyRules", async () => ({ rules: await familySvc.rules() }));

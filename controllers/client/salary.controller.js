@@ -25,7 +25,7 @@ exports.withdraws = handle("withdraws", (req) => crystal.myWithdraws(me(req)));
 
 exports.recharge = handle("recharge", async (req) => {
   const r = await crystal.recharge({ userId: me(req), crystals: req.body?.crystals, requestId: req.body?.requestId });
-  return { __message: r.duplicate ? "Already done." : `${fmt(r.coins)} coins added to your wallet.`, data: r };
+  return { __message: r.duplicate ? "Already done." : `${fmt(r.coins)} coins added to your seller Balance.`, data: r };
 });
 
 exports.transfer = handle("transfer", async (req) => {

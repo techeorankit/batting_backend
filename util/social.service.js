@@ -179,14 +179,23 @@ const usersWithRole = async (role, limit = 50) => {
   const CoinSeller = require("../models/coinSeller.model");
   const users = await User.find({ displayRoles: { $in: ["coin_seller", "super_coin_seller"] }, isBlock: false }).sort({ wealth: -1 }).limit(limit).select(`${PUBLIC_FIELDS} tradeCoins sellerCoins`).lean();
   const { totalOf } = require("./seller.service");
-  const licences = await CoinSeller.find({ userId: { $in: users.map((u) => u._id) } }).select("userId name whatsapp isActive listed type balanceEnabled tradeEnabled verified").lean();
+  const licences = await CoinSeller.find({ userId: { $in: users.map((u) => u._id) } }).select("userId name whatsapp isActive listed type balanceEnabled tradeEnabled verified createdAt").lean();
   const byUser = new Map(licences.map((l) => [String(l.userId), l]));
+  // Transfer history records coin quantities; it does not record dollar GMV.
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const activity = await History.aggregate([
+    { $match: { userId: { $in: users.map((u) => u._id) }, type: HISTORY_TYPE.SELLER_TRANSFER_OUT, $expr: { $ne: ["$userId", "$receiverUserId"] } } },
+    { $group: { _id: "$userId", totalCoins: { $sum: "$userCoin" }, transfers: { $sum: 1 }, weekCoins: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$userCoin", 0] } } } },
+  ]);
+  const activityByUser = new Map(activity.map((row) => [String(row._id), row]));
   return users
     //paused licences and sellers the admin took off the list are hidden
     .filter((u) => byUser.get(String(u._id))?.isActive !== false && byUser.get(String(u._id))?.listed !== false)
     .map(({ tradeCoins, sellerCoins, ...u }) => {
       const l = byUser.get(String(u._id));
-      return { ...u, sellerName: l?.name || "", sellerWhatsapp: l?.whatsapp || "", isSuperSeller: (u.displayRoles || []).includes("super_coin_seller"), sellerVerified: Boolean(l?.verified?.isVerified), hasStock: totalOf({ tradeCoins, sellerCoins }, l) > 0 };
+      const stats = activityByUser.get(String(u._id));
+      const sellerBalance = totalOf({ tradeCoins, sellerCoins, displayRoles: u.displayRoles }, l);
+      return { ...u, sellerName: l?.name || "", sellerWhatsapp: l?.whatsapp || "", isSuperSeller: (u.displayRoles || []).includes("super_coin_seller"), sellerVerified: Boolean(l?.verified?.isVerified), hasStock: sellerBalance > 0, sellerBalance, sellerWeekCoins: stats?.weekCoins || 0, sellerTotalCoins: stats?.totalCoins || 0, sellerTransferCount: stats?.transfers || 0, sellerSince: l?.createdAt || u.createdAt };
     });
 };
 

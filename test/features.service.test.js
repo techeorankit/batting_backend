@@ -33,7 +33,7 @@ const { HISTORY_TYPE } = require("../types/constant");
 const DAY = 24 * 3600 * 1000;
 let n = 0;
 const user = (name, extra = {}) => User.create({ name, uniqueId: String(10000000 + ++n), firebaseUid: `${name}-${n}`, coin: 0, ...extra });
-const coinsOf = async (u) => (await User.findById(u._id).select("coin tradeCoins").lean());
+const coinsOf = async (u) => (await User.findById(u._id).select("coin tradeCoins sellerCoins rechargedCoins").lean());
 
 test.before(async () => {
   await mongoose.connect(url, { serverSelectionTimeoutMS: 5000 });
@@ -99,7 +99,7 @@ test("coin seller: sales come from Balance + Trade Account as one pool, exact an
   await assert.rejects(seller.transfer({ userId: normal._id, targetId: buyer.uniqueId, amount: 201, source: "trade", requestId: "t3c" }), /Not enough coins in your Trade Account [+] Balance/);
   const after = await User.findById(normal._id).select("coin tradeCoins sellerCoins").lean();
   assert.deepEqual([after.coin, after.tradeCoins, after.sellerCoins], [500, 200, 0]);
-  assert.equal((await coinsOf(buyer)).coin, 400);
+  assert.deepEqual([(await coinsOf(buyer)).coin, (await coinsOf(buyer)).sellerCoins, (await coinsOf(buyer)).rechargedCoins], [0, 400, 0]);
   //only accounts that hold coins are offered
   assert.deepEqual((await seller.info(normal._id)).sources.map((s) => s.key), ["balance", "trade"]);
   const r = await seller.rechargeBalance({ userId: normal._id, coins: 470000, price: 100, paymentGateway: "Razorpay" });
@@ -116,12 +116,32 @@ test("coin seller: sales come from Balance + Trade Account as one pool, exact an
   ]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal((await coinsOf(superSeller)).tradeCoins, 300);
-  assert.equal((await coinsOf(buyer)).coin, 1100);
+  assert.deepEqual([(await coinsOf(buyer)).coin, (await coinsOf(buyer)).sellerCoins], [0, 1100]);
 
   const out = await seller.records({ userId: superSeller._id, type: "out" });
   assert.equal(out.length, 1);
   assert.equal(out[0].source, "trade");
   assert.equal((await seller.info(superSeller._id)).last24h.coins, 700);
+});
+
+test("seller transfers to own ID: trade moves to seller Balance and balance stays in Balance", async () => {
+  const me = await user("SelfTransfer", { coin: 75, sellerCoins: 100, tradeCoins: 500, displayRoles: ["super_coin_seller"] });
+  const first = await seller.transfer({ userId: me._id, targetId: me.uniqueId, amount: 200, source: "trade", requestId: "self-trade" });
+  assert.deepEqual([first.sellerCoins, first.tradeCoins], [300, 300]);
+  assert.equal((await seller.transfer({ userId: me._id, targetId: me.uniqueId, amount: 200, source: "trade", requestId: "self-trade" })).duplicate, true);
+  const second = await seller.transfer({ userId: me._id, targetId: me.uniqueId, amount: 100, source: "balance", requestId: "self-balance" });
+  assert.deepEqual([second.sellerCoins, second.tradeCoins], [300, 300]);
+  const split = await seller.transfer({ userId: me._id, targetId: me.uniqueId, amount: 400, source: "balance", requestId: "self-split" });
+  assert.deepEqual([split.sellerCoins, split.tradeCoins], [400, 200]);
+  assert.deepEqual([(await coinsOf(me)).coin, (await coinsOf(me)).sellerCoins, (await coinsOf(me)).tradeCoins], [75, 400, 200]);
+  await assert.rejects(seller.transfer({ userId: me._id, targetId: me.uniqueId, amount: 601, source: "trade", requestId: "self-short" }), /Not enough coins/);
+  const social = require("../util/social.service");
+  let listed = (await social.usersWithRole("coin_seller")).find((u) => String(u._id) === String(me._id));
+  assert.deepEqual([listed.sellerBalance, listed.sellerWeekCoins, listed.sellerTotalCoins, listed.sellerTransferCount], [600, 0, 0, 0]);
+  const buyer = await user("ListBuyer");
+  await seller.transfer({ userId: me._id, targetId: buyer.uniqueId, amount: 50, source: "trade", requestId: "list-sale" });
+  listed = (await social.usersWithRole("coin_seller")).find((u) => String(u._id) === String(me._id));
+  assert.deepEqual([listed.sellerBalance, listed.sellerWeekCoins, listed.sellerTotalCoins, listed.sellerTransferCount], [550, 50, 50, 1]);
 });
 
 test("reseller licence: issued by Dream ID with stock, paused and resumed", async () => {
@@ -148,7 +168,7 @@ test("reseller licence: issued by Dream ID with stock, paused and resumed", asyn
   //sells from the stock it was given
   await seller.transfer({ userId: agent._id, targetId: buyer.uniqueId, amount: 1000, source: "trade", requestId: "lic1" });
   assert.equal((await coinsOf(agent)).tradeCoins, 499000);
-  assert.equal((await coinsOf(buyer)).coin, 1000);
+  assert.deepEqual([(await coinsOf(buyer)).coin, (await coinsOf(buyer)).sellerCoins], [0, 1000]);
 
   //paused: no role, no selling; resumed as super
   await seller.updateLicence({ actor, id: row._id, fields: { isActive: false } });

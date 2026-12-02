@@ -164,6 +164,59 @@ const myData = async ({ familyId, viewerId, at = new Date() }) => {
   };
 };
 
+/** Agency report; salary figures are settled monthly records, not estimates. */
+const report = async ({ familyId, viewerId, from, to }) => {
+  const moment = require("moment-timezone");
+  if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
+  const [family, viewer] = await Promise.all([
+    Family.findOne({ _id: familyId, isDisbanded: false }).lean(),
+    FamilyMember.findOne({ familyId, userId: viewerId }).lean(),
+  ]);
+  if (!family || !viewer) throw new FamilyError("Only agency members can view this report.");
+  const now = moment().tz("Asia/Kolkata");
+  const endDay = to ? moment.tz(to, "YYYY-MM-DD", true, "Asia/Kolkata") : now.clone().startOf("day");
+  const startDay = from ? moment.tz(from, "YYYY-MM-DD", true, "Asia/Kolkata") : now.clone().startOf("month");
+  if (!startDay.isValid() || !endDay.isValid() || endDay.isBefore(startDay) || endDay.diff(startDay, "days") > 365) throw new FamilyError("Choose a valid date range of up to one year.");
+  const first = startDay.format("YYYY-MM-DD"), last = endDay.format("YYYY-MM-DD");
+  const start = startDay.toDate(), end = endDay.clone().add(1, "day").toDate();
+  const all = await FamilyMember.find({ familyId }).populate("userId", MEMBER_FIELDS + " specialId").lean();
+  const canManage = ["owner", "admin"].includes(viewer.role);
+  const visible = all.filter((m) => m.userId && (canManage || String(m.userId._id) === String(viewerId)));
+  const ids = visible.map((m) => m.userId._id);
+  const Host = require("../models/host.model"), HostTime = require("../models/hostTime.model"), Live = require("../models/liveBroadcastHistory.model"), Salary = require("../models/salaryRecord.model");
+  const hosts = family.agencyId ? await Host.find({ agencyId: family.agencyId, userId: { $in: ids }, status: 2, isFake: { $ne: true } }).select("_id userId createdAt").lean() : [];
+  const hostIds = hosts.map((h) => h._id), hostUsers = hosts.map((h) => h.userId);
+  const [gifts, times, lives, salaries] = await Promise.all([
+    History.find({ createdAt: { $gte: start, $lt: end }, ...(family.familyType === "live" ? { type: HISTORY_TYPE.GIFT_IN_LIVE, hostId: { $in: hostIds } } : { type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, receiverUserId: { $in: hostUsers } }) }).select("receiverUserId hostId userCoin createdAt type").lean(),
+    family.familyType !== "live" ? HostTime.find({ userId: { $in: hostUsers }, day: { $gte: first, $lte: last } }).select("userId day minutes").lean() : [],
+    family.familyType === "live" ? Live.find({ hostId: { $in: hostIds }, createdAt: { $gte: start, $lt: end } }).select("hostId duration createdAt").lean() : [],
+    family.agencyId ? Salary.find({ agencyId: family.agencyId, hostUserId: { $in: ids }, status: "paid", month: { $gte: startDay.format("YYYY-MM"), $lte: endDay.format("YYYY-MM") } }).lean() : [],
+  ]);
+  const hostsById = new Map(hosts.map((h) => [String(h._id), String(h.userId)]));
+  const rows = visible.map((m) => ({ user: m.userId, role: m.role, isSelf: String(m.userId._id) === String(viewerId), days: {}, hostSalary: 0, agentSalary: 0, bdSalary: 0 }));
+  const byId = new Map(rows.map((r) => [String(r.user._id), r]));
+  const day = (r, d) => r.days[d] ||= { day: d, income: 0, minutes: 0 };
+  for (const g of gifts) {
+    const id = g.type === HISTORY_TYPE.GIFT_IN_LIVE ? hostsById.get(String(g.hostId)) : String(g.receiverUserId);
+    const row = byId.get(id); if (row) day(row, moment(g.createdAt).tz("Asia/Kolkata").format("YYYY-MM-DD")).income += g.userCoin || 0;
+  }
+  for (const t of times) { const row = byId.get(String(t.userId)); if (row) day(row, t.day).minutes += t.minutes || 0; }
+  for (const l of lives) {
+    const row = byId.get(hostsById.get(String(l.hostId))); if (!row) continue;
+    const [h, m, sec] = String(l.duration || "0:0:0").split(":").map((v) => Number(v) || 0);
+    day(row, moment(l.createdAt).tz("Asia/Kolkata").format("YYYY-MM-DD")).minutes += h * 60 + m + sec / 60;
+  }
+  // Monthly settlements cannot be accurately split into arbitrary date ranges.
+  const fullMonths = startDay.date() === 1 && endDay.date() === endDay.daysInMonth();
+  if (fullMonths) for (const r of salaries) { const row = byId.get(String(r.hostUserId)); if (row) { row.hostSalary += r.host?.paid ? r.host.usd || 0 : 0; row.agentSalary += r.agency?.paid ? r.agency.usd || 0 : 0; row.bdSalary += r.bd?.paid ? r.bd.usd || 0 : 0; } }
+  for (const row of rows) {
+    row.daily = Object.values(row.days).sort((a,b) => b.day.localeCompare(a.day)); delete row.days;
+    row.income = row.daily.reduce((n,d) => n + d.income, 0); row.minutes = row.daily.reduce((n,d) => n + d.minutes, 0); row.activeDays = row.daily.filter((d) => d.minutes > 0).length;
+    if (!fullMonths) row.hostSalary = row.agentSalary = row.bdSalary = null;
+  }
+  return { from: first, to: last, canManage, memberCount: all.length, newHosts: canManage ? hosts.filter((h) => h.createdAt >= start && h.createdAt < end).length : null, rows };
+};
+
 /** the agency's record: joins, leaves, roles, edits (newest first) */
 const records = async ({ familyId, start = 1, limit = 30 }) => {
   if (!mongoose.Types.ObjectId.isValid(familyId)) throw new FamilyError("Invalid agency.");
@@ -339,4 +392,4 @@ const createForAgency = async ({ agency, ownerId, memberIds, bdUserId, image = "
   return { family, skipped: memberIds.filter((id) => !inSet.has(String(id)) && String(id) !== String(ownerId)) };
 };
 
-module.exports = { FamilyError, createForAgency, create, list, detail, myData, records, rules, starRanking, weekStart, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };
+module.exports = { report, FamilyError, createForAgency, create, list, detail, myData, records, rules, starRanking, weekStart, apply, applications, decide, leave, kick, setAdmin, update, addContribution, membershipOf };

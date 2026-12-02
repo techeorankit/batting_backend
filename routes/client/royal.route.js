@@ -64,6 +64,7 @@ route.post("/family/kick", ...guard, C.familyKick);
 route.post("/family/setAdmin", ...guard, C.familySetAdmin);
 route.patch("/family/update", ...guard, singleImage, C.familyUpdate);
 route.get("/family/myData", ...guard, C.familyMyData);
+route.get("/family/report", ...guard, C.familyReport);
 route.get("/family/stars", ...guard, C.familyStars);
 route.get("/family/records", ...guard, C.familyRecords);
 route.get("/family/rules", ...guard, C.familyRules);
@@ -151,7 +152,7 @@ route.get("/crystal/withdraws", ...guard, SA.withdraws);
 route.post("/crystal/recharge", ...guard, SA.recharge);
 route.post("/crystal/transfer", ...guard, SA.transfer);
 route.post("/crystal/withdraw", ...guard, SA.withdraw);
-//super coins seller: crystal withdraws sent to them (Records → Received), accept (wallet coins) or cancel (crystals back)
+//super coins seller: crystal withdraws sent to them (Records → Received), accept (seller Balance coins) or cancel (crystals back)
 route.get("/crystal/sellerRequests", ...guard, SA.sellerRequests);
 route.post("/crystal/sellerRequests/accept", ...guard, SA.sellerAccept);
 route.post("/crystal/sellerRequests/cancel", ...guard, SA.sellerCancel);

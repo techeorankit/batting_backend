@@ -59,7 +59,7 @@ exports.HISTORY_TYPE = {
   GAME_BET: 38, //round games: coins bet (Food Carnival, Fruit Spin, Turbo Race)
   GAME_WIN: 39, //round games: coins won
   SELLER_SELF_TRANSFER: 40, //coin seller moved coins from their Balance / Trade Account to their own wallet
-  SELLER_CRYSTAL_ACCEPT: 41, //super coins seller accepted a crystal withdraw: the crystals became wallet coins
+  SELLER_CRYSTAL_ACCEPT: 41, //super coins seller accepted a crystal withdraw: the crystals became seller Balance coins
 };
 
 exports.MESSAGE_TYPE = {
