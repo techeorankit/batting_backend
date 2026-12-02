@@ -26,6 +26,7 @@ const userSchema = new mongoose.Schema(
 
     firebaseUid: { type: String, unique: true, default: "" }, //firebase uid
     provider: { type: String, default: "" },
+    profileComplete: { type: Boolean, default: true }, // legacy accounts remain complete; new Google accounts finish onboarding
 
     coin: { type: Number, default: 0 },
     spentCoins: { type: Number, default: 0 },

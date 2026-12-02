@@ -27,6 +27,7 @@ route.post("/signInOrSignUpUser", validateAuthToken, checkAccessWithSecretKey(),
 
 //update profile of the user
 route.patch("/modifyUserProfile", validateUserToken, checkAccessWithSecretKey(), upload.single("image"), UserController.modifyUserProfile);
+route.post("/completeGoogleProfile", validateUserToken, checkAccessWithSecretKey(), UserController.completeGoogleProfile);
 
 //get user profile
 route.get("/retrieveUserProfile", validateUserToken, checkAccessWithSecretKey(), UserController.retrieveUserProfile);

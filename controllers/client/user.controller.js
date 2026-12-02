@@ -135,7 +135,7 @@ exports.signInOrSignUpUser = async (req, res) => {
 
     let user = null;
     if (Object.keys(userQuery).length > 0) {
-      user = await User.findOne(userQuery).select("_id loginType name image email countryCode mobileNumber identity fcmToken lastlogin isBlock isHost hostId firebaseUid");
+      user = await User.findOne(userQuery).select("_id loginType name image email countryCode mobileNumber identity fcmToken lastlogin isBlock isHost hostId firebaseUid profileComplete");
     }
 
     if (user) {
@@ -176,9 +176,9 @@ exports.signInOrSignUpUser = async (req, res) => {
       user.identity = identity ? identity?.trim() : user?.identity;
       user.countryCode = countryCode ? countryCode?.trim() : user?.countryCode;
       user.mobileNumber = mobileNumber ? mobileNumber?.trim() : user?.mobileNumber;
-      user.name = name ? name?.trim() : user?.name;
-      user.dob = dob ? dob?.trim() : user?.dob;
-      user.image = req.file ? req.file.path : image ? image : user?.image;
+      if (loginType !== 2) user.name = name ? name?.trim() : user?.name;
+      if (loginType !== 2) user.dob = dob ? dob?.trim() : user?.dob;
+      if (loginType !== 2 || req.file) user.image = req.file ? req.file.path : image ? image : user?.image;
       user.fcmToken = fcmToken ? fcmToken : user?.fcmToken;
       user.ipAddress = banSvc.normIp(req.ip) || user.ipAddress; //for IP bans by Dream ID
       user.lastlogin = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
@@ -191,7 +191,7 @@ exports.signInOrSignUpUser = async (req, res) => {
       if (out.fcmToken == null) out.fcmToken = "";
       for (const k of ["name", "image", "lastlogin"]) if (out[k] == null) out[k] = "";
 
-      return res.status(200).json({ status: true, message: "User logged in.", user: out, signUp: false });
+      return res.status(200).json({ status: true, message: "User logged in.", user: out, signUp: false, profileComplete: user.profileComplete !== false });
     } else {
       console.log("🆕 Registering new user...");
 
@@ -200,6 +200,7 @@ exports.signInOrSignUpUser = async (req, res) => {
       const newUser = new User();
       newUser.firebaseUid = uid;
       newUser.provider = provider;
+      newUser.profileComplete = loginType !== 2;
       newUser.coin = bonusCoins;
       newUser.date = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
       newUser.ipAddress = banSvc.normIp(req.ip);
@@ -210,6 +211,7 @@ exports.signInOrSignUpUser = async (req, res) => {
         status: true,
         message: "A new user has registered an account.",
         signUp: true,
+        profileComplete: loginType !== 2,
         user: {
           _id: user._id,
           loginType: user.loginType,
@@ -399,11 +401,6 @@ exports.modifyUserProfile = async (req, res) => {
       return res.status(200).json({ status: false, message: "Animated profile pictures are a nobility privilege." });
     }
 
-    res.status(200).json({
-      status: true,
-      message: "The user's profile has been modified.",
-    });
-
     if (req?.file) {
       if (user?.image) {
         deleteFile(user?.image);
@@ -418,16 +415,32 @@ exports.modifyUserProfile = async (req, res) => {
     user.countryCode = req.body.countryCode ? req.body.countryCode : user?.countryCode;
     user.selfIntro = req.body.selfIntro ? req.body.selfIntro : user?.selfIntro;
     user.gender = req.body.gender ? req.body.gender?.toLowerCase()?.trim() : user?.gender;
-    user.bio = req.body.bio ? req.body.bio : user?.bio;
+    if (typeof req.body.bio === "string") user.bio = req.body.bio.trim();
     user.dob = req.body.dob ? req.body.dob.trim() : user?.dob;
     user.age = req.body.age ? req.body.age : user?.age;
     user.countryFlagImage = req.body.countryFlagImage ? req.body.countryFlagImage : user?.countryFlagImage;
     user.country = req.body.country ? req.body.country.toLowerCase()?.trim() : user?.country;
     await user.save();
+    return res.status(200).json({ status: true, message: "The user's profile has been modified." });
   } catch (error) {
     if (req.file) deleteFile(req.file);
     console.log(error);
     return res.status(500).json({ status: false, error: error.message || "Internal Server Error" });
+  }
+};
+
+// Complete Google onboarding after the submitted profile is saved.
+exports.completeGoogleProfile = async (req, res) => {
+  try {
+    const user = await User.findById(req.user.userId).select("name gender country dob loginType profileComplete").lean();
+    if (!user) return res.status(200).json({ status: false, message: "User not found." });
+    if (user.loginType !== 2) return res.status(200).json({ status: false, message: "This account does not use Google onboarding." });
+    if (!user.name?.trim() || !["male", "female"].includes(user.gender) || !user.country?.trim() || !user.dob?.trim()) return res.status(200).json({ status: false, message: "Complete your name, gender, date of birth and country." });
+    await User.updateOne({ _id: user._id }, { $set: { profileComplete: true } });
+    return res.status(200).json({ status: true, message: "Profile completed." });
+  } catch (error) {
+    console.error("completeGoogleProfile", error);
+    return res.status(500).json({ status: false, message: "Could not complete profile." });
   }
 };
 
