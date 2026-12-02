@@ -196,12 +196,16 @@ test("starting and restarting a live creates the broadcaster seat plus the admin
     await start(5); //default: 4 guests + the broadcaster
     let duplicate;
     await ctrl.startLive({ user: { userId: owner._id }, body: { title: "Another live" } }, { status() { return this; }, json(value) { duplicate = value; return value; } });
-    assert.equal(duplicate.status, false);
+    assert.equal(duplicate.status, true);
     const current = await VoiceRoom.findOne({ ownerId: owner._id, mode: "video", isActive: true });
     assert.equal(current.name, "Live test");
     await svc.closeRoom(current._id);
     global.settingJSON = { ...(saved || {}), liveGuestSeats: 2 };
     await start(3);
+    const reopened = await VoiceRoom.findOne({ ownerId: owner._id, mode: "video", isActive: true });
+    assert.equal(String(reopened._id), String(current._id));
+    assert.equal(reopened.roomId, current.roomId);
+    assert.equal(await VoiceRoom.countDocuments({ ownerId: owner._id, mode: "video" }), 1);
   } finally {
     global.settingJSON = saved;
   }
@@ -302,6 +306,7 @@ test("concurrent starts allow only one live per account", async () => {
   const ctrl = require("../controllers/client/voiceRoom.controller");
   const start = async () => { let result; await ctrl.startLive({ user: { userId: owner._id }, body: { title: "Concurrent" } }, { status() { return this; }, json(value) { result = value; return value; } }); return result; };
   const results = await Promise.all([start(), start()]);
-  assert.equal(results.filter(x => x.status).length, 1);
+  assert.equal(results.filter(x => x.status).length, 2);
+  assert.equal(String(results[0].data._id), String(results[1].data._id));
   assert.equal(await VoiceRoom.countDocuments({ ownerId: owner._id, mode: "video", isActive: true }), 1);
 });

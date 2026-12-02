@@ -130,28 +130,36 @@ exports.startLive = async (req, res) => {
       seats: svc.emptySeats(liveSeatCount),
     };
 
-    // Atomically claim an inactive room; the unique index protects concurrent starts.
-    if (await VoiceRoom.exists({ ownerId: userId, mode: "video", isActive: true })) {
-      return res.status(200).json({ status: false, message: "You already have an active live. End it before starting another." });
+    // Re-enter the existing live without resetting its seats or viewers.
+    const activeRoom = await VoiceRoom.findOne({ ownerId: userId, mode: "video", isActive: true });
+    if (activeRoom) return res.status(200).json({ status: true, message: "Your live is ready.", data: await svc.getRoomState(activeRoom._id) });
+    // Claim the existing inactive room atomically; the index prevents duplicate rooms.
+    const reopen = { ...session, participantCount: 0 };
+    for (const key of ["title", "announcement", "category", "coverImage"]) {
+      if (req.body?.[key] === undefined) delete reopen[key === "title" ? "name" : key];
     }
     let room = await VoiceRoom.findOneAndUpdate(
       { ownerId: userId, mode: "video", isActive: false },
-      { $set: { ...session, participantCount: 0 } },
+      { $set: reopen },
       { new: true },
     );
     if (room) {
-      await VoiceRoomMember.deleteMany({ roomId: room._id });
+      await VoiceRoomMember.deleteMany({ roomId: room._id, updatedAt: { $lt: session.liveStartedAt } });
     } else {
       const roomId = await svc.generateRoomId();
-      room = await VoiceRoom.create({ ...session, roomId, ownerId: userId, mode: "video", seatCount: liveSeatCount, channel: "live_" + roomId });
+      try {
+        room = await VoiceRoom.create({ ...session, roomId, ownerId: userId, mode: "video", seatCount: liveSeatCount, channel: "live_" + roomId });
+      } catch (error) {
+        if (error?.code !== 11000 || !error?.keyPattern?.ownerId) throw error;
+        room = await VoiceRoom.findOne({ ownerId: userId, mode: "video", isActive: true });
+        if (!room) throw error;
+        return res.status(200).json({ status: true, message: "Your live is ready.", data: await svc.getRoomState(room._id) });
+      }
     }
 
     notifyFollowersLive(room, user).catch((error) => console.error("live push", error?.message));
     return res.status(200).json({ status: true, message: "You are live.", data: await svc.getRoomState(room._id) });
   } catch (error) {
-    if (error?.code === 11000 && (error?.keyPattern?.ownerId || error?.message?.includes("one_active_video_live_per_owner"))) {
-      return res.status(200).json({ status: false, message: "You already have an active live. End it before starting another." });
-    }
     console.error("startLive", error);
     return res.status(500).json({ status: false, message: "Internal Server Error" });
   }

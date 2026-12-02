@@ -88,7 +88,7 @@ const voiceRoomSchema = new mongoose.Schema(
 );
 
 voiceRoomSchema.index({ ownerId: 1 });
-voiceRoomSchema.index({ ownerId: 1 }, { unique: true, name: "one_active_video_live_per_owner", partialFilterExpression: { mode: "video", isActive: true } });
+voiceRoomSchema.index({ ownerId: 1 }, { unique: true, name: "one_video_room_per_owner", partialFilterExpression: { mode: "video" } });
 voiceRoomSchema.index({ isActive: 1, isSuspended: 1, participantCount: -1, giftCoins: -1 });
 voiceRoomSchema.index({ country: 1, isActive: 1 });
 
