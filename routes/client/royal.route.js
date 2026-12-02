@@ -18,6 +18,11 @@ const singleImage = handleUpload(safeUpload({ maxMb: 5 }).single("image"));
 
 const guard = [checkAccessWithSecretKey(), validateUserToken];
 
+// Private notification inbox, scoped to the authenticated user.
+const notifications = require("../../controllers/client/notification.controller");
+route.get("/notifications", ...guard, notifications.list);
+route.patch("/notifications/read", ...guard, notifications.markRead);
+
 //Mall / Bag
 route.get("/store/items", ...guard, C.storeItems);
 route.post("/store/purchase", ...guard, C.storePurchase);

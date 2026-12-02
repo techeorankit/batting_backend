@@ -25,6 +25,8 @@ const toggleFollow = async ({ userId, targetId }) => {
   if (removed.deletedCount === 1) return { following: false };
   try {
     await UserFollow.create({ followerId: userId, followingId: targetId });
+    const follower = await User.findById(userId).select("name").lean();
+    require("./push.service").notify(targetId, { title: "New follower", body: `${follower?.name || "Someone"} followed you.`, type: "FOLLOW", extra: { userId: String(userId) } });
   } catch (error) {
     if (error?.code !== 11000) throw error; //double tap: already following
   }

@@ -1,4 +1,5 @@
 const User = require("../models/user.model");
+const Notification = require("../models/notification.model");
 
 //tokens that can never receive a push (the app sends this placeholder when FCM registration failed)
 const INVALID_TOKENS = new Set(["", "fcm_token_unavailable"]);
@@ -11,7 +12,9 @@ const notifyUser = async (userId, { title, body, type, extra = {} }) => {
   try {
     if (!userId) return false;
     const user = await User.findById(userId).select("fcmToken isBlock").lean();
-    if (!user || user.isBlock || INVALID_TOKENS.has(user.fcmToken || "")) return false;
+    if (!user || user.isBlock) return false;
+    await Notification.create({ user: userId, notificationPersonType: 1, title: String(title || ""), message: String(body || ""), type: String(type || "NOTICE"), extra });
+    if (INVALID_TOKENS.has(user.fcmToken || "")) return true;
 
     const data = { title: String(title), body: String(body), type: String(type) };
     for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== null) data[k] = String(v);

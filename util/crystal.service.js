@@ -242,6 +242,7 @@ const toSeller = async ({ userId, seller, crystals, requestId, rates: r }) => {
     await credit({ userId, crystals, type: "withdraw_refund", requestId: `${requestId}:undo`, channel: "seller", otherUserId: seller._id, note: "Withdraw failed, crystals back" });
     throw error;
   }
+  require("./push.service").notify(seller._id, { title: "Withdrawal request", body: `${me?.name || "A user"} sent you a withdrawal request.`, type: "WITHDRAWAL", extra: { requestId: String(request._id) } });
   return { duplicate: false, self, pendingSeller: true, crystals: out.crystals, to: seller, from: me, usd: request.usd, request: request.toObject() };
 };
 
@@ -272,6 +273,7 @@ const sellerAccept = async ({ sellerId, id }) => {
     type: HISTORY_TYPE.SELLER_CRYSTAL_ACCEPT,
     fields: { receiverUserId: req.userId, price: req.crystals, reason: `${req.crystals} crystals from ${from?.name || "user"} (${from?.specialId || from?.uniqueId || ""})` },
   });
+  require("./push.service").notify(req.userId, { title: "Withdrawal accepted", body: "The coin seller accepted your withdrawal request.", type: "WITHDRAWAL" });
   return { request: req, coins, sellerCoins: c.sellerCoins };
 };
 
@@ -281,6 +283,7 @@ const sellerCancel = async ({ sellerId, id }) => {
   const req = await SellerCrystalRequest.findOneAndUpdate({ _id: pending._id, status: "pending" }, { $set: { status: "cancelled", handledAt: new Date() } }, { new: true }).lean();
   if (!req) throw new CrystalError("Already handled.");
   await credit({ userId: req.userId, crystals: req.crystals, type: "withdraw_refund", requestId: `seller-crystal-refund:${req._id}`, channel: "seller", otherUserId: sellerId, note: "The super coins seller cancelled your withdraw" });
+  require("./push.service").notify(req.userId, { title: "Withdrawal cancelled", body: "The coin seller cancelled your request; your crystals were returned.", type: "WITHDRAWAL" });
   return { request: req };
 };
 
@@ -462,6 +465,7 @@ const handleWithdraw = async ({ id, action, reason = "", by = "" }) => {
   ).lean();
   if (!req) throw new CrystalError("This request was already handled.");
   if (action === "decline") await credit({ userId: req.userId, crystals: req.crystals, type: "withdraw_refund", requestId: `withdraw-refund:${req._id}`, note: `Withdraw declined: ${why}` });
+  require("./push.service").notify(req.userId, { title: action === "pay" ? "Withdrawal paid" : "Withdrawal declined", body: action === "pay" ? "Your withdrawal was marked as paid." : `Your withdrawal was declined: ${why}`, type: "WITHDRAWAL" });
   return req;
 };
 

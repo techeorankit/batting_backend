@@ -1,0 +1,26 @@
+﻿const test = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+const User = require("../models/user.model");
+const Notification = require("../models/notification.model");
+const inbox = require("../controllers/client/notification.controller");
+const { notifyUser } = require("../util/push.service");
+const url = process.env.TEST_MONGO_URL_NOTIFICATIONS || "mongodb://127.0.0.1:27017/dreamlive_notification_test";
+if (!/test/i.test(url)) throw new Error("Refusing a non-test database");
+const response = () => ({ code: 200, body: null, status(n) { this.code = n; return this; }, json(data) { this.body = data; return this; } });
+test.before(async () => { await mongoose.connect(url); await mongoose.connection.dropDatabase(); });
+test.after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); });
+test("inbox persists without push token and isolates reads to recipient", async () => {
+  const a = await User.create({ name: "A", firebaseUid: "inbox-a", uniqueId: "34567812", fcmToken: "fcm_token_unavailable" });
+  const b = await User.create({ name: "B", firebaseUid: "inbox-b", uniqueId: "34567813", fcmToken: "fcm_token_unavailable" });
+  assert.equal(await notifyUser(a._id, { title: "Coins", body: "Received", type: "COINS" }), true);
+  await notifyUser(b._id, { title: "Private", body: "Other user", type: "DM" });
+  let res = response(); await inbox.list({ user: { userId: a._id }, query: {} }, res);
+  assert.equal(res.body.data.items.length, 1); assert.equal(res.body.data.unread, 1);
+  const other = await Notification.findOne({ user: b._id });
+  res = response(); await inbox.markRead({ user: { userId: a._id }, body: { id: other._id.toString() } }, res);
+  assert.equal(res.body.data.updated, 0); assert.equal((await Notification.findById(other._id)).readAt, null);
+  res = response(); await inbox.markRead({ user: { userId: a._id }, body: { all: true } }, res);
+  assert.equal(res.body.data.updated, 1);
+  res = response(); await inbox.list({ user: { userId: a._id }, query: {} }, res); assert.equal(res.body.data.unread, 0);
+});
