@@ -15,8 +15,13 @@ const today = () => moment().tz("Asia/Kolkata").format("YYYY-MM-DD");
 // ───────── Exchange: diamonds → coins ─────────
 
 const exchangeInfo = async (userId) => {
-  const [cfg, user] = await Promise.all([getConfig(), User.findById(userId).select("diamonds coin").lean()]);
-  return { diamonds: user?.diamonds || 0, coin: user?.coin || 0, coinsPerDiamond: cfg.coinsPerDiamond, minExchangeDiamonds: cfg.minExchangeDiamonds, giftDiamondPercent: cfg.giftDiamondPercent };
+  const [cfg, user] = await Promise.all([getConfig(), User.findById(userId).select("diamonds coin crystals").lean()]);
+  return {
+    crystals: user?.crystals || 0, //gifts received add crystals right away (Withdraw)
+    crystalsPerDollar: cfg.crystalsPerDollar || 4800,
+    giftCrystalPercent: cfg.giftCrystalPercent ?? 100,
+    diamonds: user?.diamonds || 0,
+    coin: user?.coin || 0, coinsPerDiamond: cfg.coinsPerDiamond, minExchangeDiamonds: cfg.minExchangeDiamonds, giftDiamondPercent: cfg.giftDiamondPercent };
 };
 
 /** Swaps diamonds for coins. The diamond debit is conditional (never negative) and the credit is idempotent per requestId. */

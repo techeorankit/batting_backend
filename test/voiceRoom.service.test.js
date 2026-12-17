@@ -52,7 +52,11 @@ test("gift deducts the sender and credits charm/wealth/popularity", async () => 
   assert.equal(s.coin, 800);
   assert.equal(s.wealth, 200);
   assert.equal(r.charm, 200);
+  assert.equal(r.crystals, 200); //1 gift coin = 1 crystal, right away
   assert.equal(v.giftCoins, 200);
+  const CrystalLog = require("../models/crystalLog.model");
+  const log = await CrystalLog.findOne({ userId: receiver._id, type: "gift" }).lean();
+  assert.deepEqual([log.crystals, log.balance, log.coins, String(log.otherUserId)], [200, 200, 200, String(sender._id)]);
 });
 
 test("a retried request with the same requestId is charged once", async () => {
@@ -96,6 +100,7 @@ test("self gifts charge coins without diamond rewards", async () => {
   const after = await User.findById(receiver._id).lean();
   assert.equal(after.coin, 100);
   assert.equal(after.diamonds || 0, before.diamonds || 0);
+  assert.equal(after.crystals - before.crystals, 100); //a gift to myself still shows as crystals
 });
 
 test("room search finds the owner's displayed profile ID", async () => {
@@ -309,4 +314,22 @@ test("concurrent starts allow only one live per account", async () => {
   assert.equal(results.filter(x => x.status).length, 2);
   assert.equal(String(results[0].data._id), String(results[1].data._id));
   assert.equal(await VoiceRoom.countDocuments({ ownerId: owner._id, mode: "video", isActive: true }), 1);
+});
+
+test("All: one gift to each member; a short balance sends nothing; a retry sends nothing twice", async () => {
+  const [rich, a, b] = await Promise.all([makeUser("rich", 250), makeUser("all-a", 0), makeUser("all-b", 0)]);
+  await VoiceRoomMember.create([rich, a, b].map((u, i) => ({ roomId: room._id, userId: u._id, agoraUid: 2001 + i })));
+  const everyone = [rich, a, b].map((u) => String(u._id));
+  //3 x 100 coins needed, only 250
+  await assert.rejects(svc.sendGiftToMany({ room, senderId: rich._id, receiverIds: everyone, giftId: gift._id, giftCount: 1, requestId: "all-1" }), /need 300 coins/);
+  assert.equal((await User.findById(rich._id).lean()).coin, 250);
+
+  await User.updateOne({ _id: rich._id }, { $set: { coin: 1000 } });
+  const out = await svc.sendGiftToMany({ room, senderId: rich._id, receiverIds: [...everyone, String(a._id)], giftId: gift._id, giftCount: 1, requestId: "all-2" });
+  assert.deepEqual([out.results.length, out.senderCoin, out.error], [3, 700, null]);
+  const [ua, ub] = await Promise.all([a, b].map((u) => User.findById(u._id).lean()));
+  assert.deepEqual([ua.charm, ub.charm, ua.crystals, ub.crystals], [100, 100, 100, 100]);
+
+  const again = await svc.sendGiftToMany({ room, senderId: rich._id, receiverIds: everyone, giftId: gift._id, giftCount: 1, requestId: "all-2" });
+  assert.deepEqual([again.results.length, again.senderCoin], [0, 700]);
 });

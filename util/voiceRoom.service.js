@@ -305,7 +305,22 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
   }
 
   //3. credits
+  //crystals (the salary wallet) reach the receiver with the gift: giftCrystalPercent of the gift coins, self gifts included
+  const crystalPct = Number((await require("./royalConfig").getConfig()).giftCrystalPercent ?? 100);
+  const giftCrystals = Math.floor((totalCoin * crystalPct) / 100);
   await Promise.all([
+    giftCrystals > 0
+      ? require("./crystal.service").credit({
+          userId: receiver._id,
+          crystals: giftCrystals,
+          type: "gift",
+          channel: "room",
+          requestId: `gift:${history._id}`,
+          otherUserId: senderId,
+          coins: totalCoin,
+          note: `${count} x ${gift.title || gift.name || "gift"} received${selfGift ? " (from myself)" : ""}`,
+        })
+      : null,
     //non-host receivers earn diamonds (exchangeable for coins); hosts are paid in host coins below
     (async () => {
       const pct = host || selfGift ? 0 : Number((await require("./royalConfig").getConfig()).giftDiamondPercent || 0);
@@ -329,7 +344,47 @@ const sendGift = async ({ room, senderId, receiverId, giftId, giftCount, request
     selfGift ? null : require("./roomExtras.service").addPkScore(room._id, receiver._id, totalCoin),
   ]).catch((error) => console.error("gift side effects", error?.message));
 
-  return { duplicate: false, gift: { ...gift, title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift" }, receiver, totalCoin, count, senderCoin: debit.coin };
+  return { duplicate: false, gift: { ...gift, title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift" }, receiver, totalCoin, count, senderCoin: debit.coin, receiverCrystals: giftCrystals };
+};
+
+/**
+ * "All" in the gift panel: the same gift to every chosen member still in the room, one gift each. The total is checked
+ * before the first one goes so a short balance sends nothing; each gift is its own idempotent sendGift
+ * (requestId:receiverId), so a retry skips the ones already sent.
+ */
+const sendGiftToMany = async ({ room, senderId, receiverIds, giftId, giftCount, requestId }) => {
+  const ids = [...new Set((Array.isArray(receiverIds) ? receiverIds : []).map(String))].filter((id) => mongoose.Types.ObjectId.isValid(id));
+  if (!ids.length) throw new VoiceGiftError("Choose who gets the gift.");
+  if (ids.length > 50) throw new VoiceGiftError("Too many receivers.");
+  if (!requestId || typeof requestId !== "string" || requestId.length > 36) throw new VoiceGiftError("requestId is required.");
+  const count = Math.floor(Number(giftCount));
+  if (!Number.isFinite(count) || count < 1 || count > 999) throw new VoiceGiftError("Invalid gift count.");
+  const gift = mongoose.Types.ObjectId.isValid(giftId) ? await Gift.findOne({ _id: giftId, isDelete: false }).select("coin").lean() : null;
+  if (!gift) throw new VoiceGiftError("Gift not found.");
+
+  const present = new Set((await VoiceRoomMember.find({ roomId: room._id, userId: { $in: ids } }).select("userId").lean()).map((m) => String(m.userId)));
+  const targets = ids.filter((id) => present.has(id));
+  if (!targets.length) throw new VoiceGiftError("The receivers are not in this room.");
+
+  const keyOf = (to) => `${requestId}:${to}`;
+  const sentBefore = await History.countDocuments({ userId: senderId, requestId: { $in: targets.map(keyOf) } });
+  const total = Math.abs(Math.round(gift.coin)) * count * (targets.length - sentBefore);
+  const me = await User.findById(senderId).select("coin").lean();
+  if (total > (me?.coin || 0)) throw new VoiceGiftError(`You need ${total.toLocaleString("en-US")} coins to send this to ${targets.length} people.`);
+
+  const results = [];
+  for (const to of targets) {
+    try {
+      const r = await sendGift({ room, senderId, receiverId: to, giftId, giftCount: count, requestId: keyOf(to) });
+      if (!r.duplicate) results.push(r);
+    } catch (error) {
+      //some gifts already went out (the balance changed meanwhile): report how far it got
+      if (!results.length) throw error;
+      return { results, senderCoin: results[results.length - 1].senderCoin, error: error instanceof VoiceGiftError ? error.message : "Some gifts failed, please try again." };
+    }
+  }
+  const senderCoin = results.length ? results[results.length - 1].senderCoin : (await User.findById(senderId).select("coin").lean())?.coin || 0;
+  return { results, senderCoin, error: null };
 };
 
 //new mic layout: people keep their seat when it still exists, others move to a free seat (or the audience)
@@ -369,5 +424,6 @@ module.exports = {
   leaveRoom,
   closeRoom,
   sendGift,
+  sendGiftToMany,
   VoiceGiftError,
 };

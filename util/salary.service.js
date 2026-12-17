@@ -111,12 +111,13 @@ const savePolicy = async (type, body = {}) => {
 
 const settings = async () => {
   const c = await getConfig();
-  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: true };
+  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, giftCrystalPercent: c.giftCrystalPercent ?? 100, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: true };
 };
 
 const saveSettings = async (body = {}) => {
   const set = {};
   if (body.crystalsPerDollar !== undefined) set.crystalsPerDollar = Math.round(num(body.crystalsPerDollar, "Crystals per dollar", { min: 1, max: 1e7 }));
+  if (body.giftCrystalPercent !== undefined) set.giftCrystalPercent = num(body.giftCrystalPercent, "Gift crystals %", { max: 1000 });
   if (body.coinsPerCrystal !== undefined) set.coinsPerCrystal = num(body.coinsPerCrystal, "Coins per crystal", { max: 1000 });
   if (body.sellerCoinsPerCrystal !== undefined) set.sellerCoinsPerCrystal = num(body.sellerCoinsPerCrystal, "Seller coins per crystal", { max: 1000 });
   if (body.minCrystalWithdraw !== undefined) set.minCrystalWithdraw = Math.round(num(body.minCrystalWithdraw, "Official withdraw minimum", { min: 1 }));
@@ -387,8 +388,60 @@ const mine = async (userId) => {
   };
 };
 
+/**
+ * Withdraw screen: this month's salary so far from the policy chart, for every role the user has. Host: their own level
+ * and the next one. Agency: the agency salary of every host in the agencies they own. BD: the BD salary of every host in
+ * the agencies assigned to them in BD Centre. Paid as crystals at the start of the next month.
+ */
+const estimate = async (userId) => {
+  const id = mongoose.Types.ObjectId.isValid(userId) ? new mongoose.Types.ObjectId(String(userId)) : null;
+  const user = id && (await User.findById(id).select("_id hostId displayRoles").lean());
+  if (!user) return null;
+  const month = monthKey();
+  const [owned, assigned, host, cfg, list] = await Promise.all([
+    Agency.find({ ownerUserId: user._id }).select("_id").lean(),
+    Agency.find({ bdUserId: user._id }).select("_id").lean(),
+    user.hostId ? Host.findOne({ _id: user.hostId, userId: user._id }).select("_id").lean() : null,
+    settings(),
+    policies(),
+  ]);
+  const agencyIds = [...new Set([...owned, ...assigned].map((a) => String(a._id)))].map((a) => new mongoose.Types.ObjectId(a));
+  const or = [...(host ? [{ _id: host._id }] : []), ...(agencyIds.length ? [{ agencyId: { $in: agencyIds } }] : [])];
+  const rows = or.length ? await compute(month, { $or: or }) : [];
+  const me = String(user._id);
+  const toCrystals = (usd) => Math.round(usd * cfg.crystalsPerDollar);
+  const roles = [];
+
+  const mineRow = rows.find((r) => String(r.hostUserId) === me);
+  if (mineRow) {
+    const levels = list.find((p) => p.type === mineRow.type)?.levels || [];
+    const next = levels.find((l) => l.level > mineRow.level) || null;
+    roles.push({
+      role: "host",
+      type: mineRow.type,
+      level: mineRow.level,
+      income: mineRow.income,
+      validDays: mineRow.validDays,
+      usd: money(mineRow.hostSalary),
+      crystals: toCrystals(mineRow.hostSalary),
+      next: next ? { level: next.level, target: next.target, days: next.days, hours: next.hours, usd: next.hostSalary, coinsNeeded: Math.max(0, next.target - mineRow.income) } : null,
+    });
+  }
+  const sumRole = (role, field, match) => {
+    const mine = rows.filter(match);
+    const usd = money(mine.reduce((s, r) => s + r[field], 0));
+    roles.push({ role, hosts: mine.length, qualified: mine.filter((r) => r.level > 0).length, income: mine.reduce((s, r) => s + r.income, 0), usd, crystals: toCrystals(usd) });
+  };
+  if (owned.length) sumRole("agency", "agencySalary", (r) => String(r.agency?.ownerUserId) === me);
+  if (assigned.length || require("./bd.service").isBd(user)) sumRole("bd", "bdSalary", (r) => String(r.agency?.bdUserId) === me);
+
+  const totalUsd = money(roles.reduce((s, r) => s + r.usd, 0));
+  return { month, crystalsPerDollar: cfg.crystalsPerDollar, giftCrystalPercent: cfg.giftCrystalPercent, roles, totalUsd, totalCrystals: toCrystals(totalUsd) };
+};
+
 module.exports = {
   SalaryError,
+  estimate,
   TYPES,
   DEFAULT_LEVELS,
   monthKey,

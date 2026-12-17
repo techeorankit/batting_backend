@@ -200,7 +200,8 @@ exports.sellerInfo = handle("sellerInfo", (req) => sellerSvc.info(me(req)));
 exports.sellerTransfer = handle("sellerTransfer", async (req) => {
   const b = req.body || {};
   const r = await sellerSvc.transfer({ userId: me(req), targetId: b.targetId, amount: b.amount, source: b.source === "balance" ? "balance" : "trade", requestId: b.requestId, note: b.note });
-  return { __message: r.duplicate ? "Already processed." : `Sent ${r.coins} coins to ${r.target.name || "the user"}.`, data: r };
+  const where = r.self ? "your wallet" : r.to === "seller_balance" ? `${r.target?.name || "the seller"}'s seller Balance` : `${r.target?.name || "the user"}'s wallet`;
+  return { __message: r.duplicate ? "Already processed." : `${r.coins} coins sent to ${where}.`, data: r };
 });
 exports.sellerToWallet = handle("sellerToWallet", async (req) => {
   const b = req.body || {};

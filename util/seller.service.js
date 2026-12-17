@@ -120,7 +120,12 @@ const info = async (userId) => {
     last24h: { coins: today[0]?.coins || 0, transfers: today[0]?.count || 0 } };
 };
 
-/** Seller sends `amount` coins from their Balance or Trade Account (never the wallet) to the account with `targetId`. */
+/**
+ * Seller sends `amount` coins from their Balance or Trade Account (never the wallet) to the account with `targetId`:
+ * - their own ID: the coins go to their own wallet (gold coins), like Move to wallet;
+ * - another coin seller: that seller's Balance (stock to sell on);
+ * - any other user: that user's wallet (gold coins), counted as a recharge.
+ */
 const transfer = async ({ userId, targetId, amount, source = "trade", requestId, note = "" }) => {
   if (!ACCOUNTS[source]) throw new SellerError("Choose Balance or Trade Account.");
   const coins = Math.floor(Number(amount));
@@ -136,9 +141,14 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
   if (licence && !licence.isActive) throw new SellerError("Your seller licence is paused. Contact the admin.");
   const keys = poolOf(licence, seller, source);
 
-  const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name").lean();
+  const target = await User.findOne({ $or: [{ uniqueId: id }, { specialId: id }], isBlock: false }).select("_id name displayRoles").lean();
   if (!target) throw new SellerError("No account with this ID.");
-  const self = String(target._id) === String(userId);
+  //own ID: Balance / Trade Account to my wallet (gold coins); the same request ID keeps it once
+  if (String(target._id) === String(userId)) {
+    const r = await toWallet({ userId, amount: coins, source, requestId });
+    return r.duplicate ? r : { ...r, self: true, to: "wallet", target: { _id: target._id, name: target.name } };
+  }
+  const toSeller = Boolean(roleOf(target)) && (await CoinSeller.findOne({ userId: target._id }).select("isActive").lean())?.isActive !== false;
 
   //1. claim the request (duplicate taps return the first result)
   let out;
@@ -159,15 +169,15 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
     throw error;
   }
   //2. conditional debit of Balance + Trade Account together: never below zero
-  const debit = await takeFromPool({ userId, keys, coins, extra: self ? { sellerCoins: coins } : {} });
+  const debit = await takeFromPool({ userId, keys, coins });
   if (!debit) {
     await History.deleteOne({ _id: out._id });
     throw new SellerError(`Not enough coins in your ${poolLabel(keys)}.`);
   }
   const used = sourceOf(debit.taken);
   if (used !== source) await History.updateOne({ _id: out._id }, { $set: { paymentGateway: used } });
-  //3. credit the customer
-  if (!self) await User.updateOne({ _id: target._id }, { $inc: { sellerCoins: coins } });
+  //3. credit the customer: a coin seller's Balance, anyone else's wallet
+  await User.updateOne({ _id: target._id }, { $inc: toSeller ? { sellerCoins: coins } : { coin: coins, rechargedCoins: coins } });
   await History.create({
     uniqueId: await generateHistoryUniqueId(),
     type: HISTORY_TYPE.SELLER_TRANSFER_IN,
@@ -177,7 +187,7 @@ const transfer = async ({ userId, targetId, amount, source = "trade", requestId,
     date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
   });
   notify(target._id, { title: "💰 Coins received", body: `${seller.name || "A coin seller"} sent you ${coins} coins.`, type: "COINS" });
-  return { duplicate: false, coins, source: used, taken: debit.taken, target: { _id: target._id, name: target.name }, sellerCoins: debit.sellerCoins, tradeCoins: debit.tradeCoins };
+  return { duplicate: false, coins, source: used, taken: debit.taken, to: toSeller ? "seller_balance" : "wallet", target: { _id: target._id, name: target.name }, sellerCoins: debit.sellerCoins, tradeCoins: debit.tradeCoins };
 };
 
 /**

@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 
 //Every change of a user's crystals (the salary wallet, "My Crystals Coin"). requestId makes each change happen once.
-const CRYSTAL_LOG_TYPES = ["salary", "recharge", "transfer_out", "transfer_in", "withdraw", "withdraw_refund", "admin"];
+const CRYSTAL_LOG_TYPES = ["gift", "salary", "recharge", "transfer_out", "transfer_in", "withdraw", "withdraw_refund", "admin"];
 
 const crystalLogSchema = new mongoose.Schema(
   {
@@ -11,7 +11,7 @@ const crystalLogSchema = new mongoose.Schema(
     balance: { type: Number, default: 0 }, //crystals after the change
     coins: { type: Number, default: 0 }, //recharge: coins received
     otherUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, //transfer: the other side
-    channel: { type: String, default: "" }, //transfer: seller | agent; salary: host | agency | bd
+    channel: { type: String, default: "" }, //transfer: seller | agent; salary: host | agency | bd; gift: room
     note: { type: String, default: "" },
     requestId: { type: String, required: true },
   },

@@ -394,3 +394,25 @@ test("Withdraw needs an agency: blocked without one, open after joining or creat
   await salary.saveSettings({ withdrawNeedsAgency: true });
   clearCache();
 });
+
+test("Withdraw screen: this month's salary for the host, the agency owner and the BD", async () => {
+  const a = await agencyWithHost("voice");
+  const today = salary.monthKey();
+  const days = Array.from({ length: 25 }, (_, i) => ({ userId: a.hostUser._id, day: `${today}-${String(i + 1).padStart(2, "0")}`, minutes: 150 }));
+  await HostTime.insertMany(days);
+  await History.create({ uniqueId: `g${++g}`, type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: a.owner._id, receiverUserId: a.hostUser._id, userCoin: 45000, createdAt: new Date() });
+
+  const host = await salary.estimate(a.hostUser._id);
+  assert.equal(host.month, today);
+  assert.deepEqual(host.roles.map((r) => [r.role, r.level, r.income, r.usd, r.crystals]), [["host", 2, 45000, 3.4, Math.round(3.4 * 4800)]]);
+  assert.deepEqual([host.roles[0].next.level, host.roles[0].next.coinsNeeded, host.roles[0].next.usd], [3, 35000, 6.8]);
+
+  const owner = await salary.estimate(a.owner._id);
+  assert.deepEqual(owner.roles.map((r) => [r.role, r.hosts, r.qualified, r.usd]), [["agency", 1, 1, 0.6]]);
+  const bd = await salary.estimate(a.bd._id);
+  assert.deepEqual(bd.roles.map((r) => [r.role, r.hosts, r.usd, r.crystals]), [["bd", 1, 0.3, Math.round(0.3 * 4800)]]);
+  assert.equal(bd.totalCrystals, Math.round(0.3 * 4800));
+
+  const nobody = await salary.estimate((await user("plain"))._id);
+  assert.deepEqual([nobody.roles.length, nobody.totalUsd], [0, 0]);
+});

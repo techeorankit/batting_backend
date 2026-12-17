@@ -370,8 +370,26 @@ exports.closeVoiceRoom = async (req, res) => {
 //flat gift catalogue for the in-room gift panel
 exports.voiceRoomGifts = async (req, res) => {
   try {
-    const gifts = await Gift.find({ isDelete: false }).select("title name type image svgaImage coin giftCategoryId").populate("giftCategoryId", "name").sort({ coin: 1 }).lean();
-    return res.status(200).json({ status: true, message: "Gifts fetched.", data: gifts.map((gift) => ({ ...gift, title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift" })) });
+    const GiftCategory = require("../../models/giftCategory.model");
+    const [gifts, categories] = await Promise.all([
+      Gift.find({ isDelete: false }).select("title name type image svgaImage coin giftCategoryId").populate("giftCategoryId", "name isDelete").sort({ coin: 1 }).lean(),
+      GiftCategory.find({ isDelete: false }).sort({ createdAt: 1 }).select("_id name").lean(),
+    ]);
+    //gifts of a deleted category are not shown
+    const shown = gifts.filter((gift) => !gift.giftCategoryId?.isDelete);
+    const used = new Set(shown.map((gift) => String(gift.giftCategoryId?._id || "")));
+    return res.status(200).json({
+      status: true,
+      message: "Gifts fetched.",
+      //the gift panel tabs: the admin's categories (in the order they were made) that have gifts
+      categories: categories.filter((c) => used.has(String(c._id))).map((c) => ({ _id: c._id, name: c.name || "Gifts" })),
+      data: shown.map((gift) => ({
+        ...gift,
+        title: gift.title || gift.name || gift.giftCategoryId?.name || "Gift",
+        categoryId: gift.giftCategoryId?._id || null,
+        categoryName: gift.giftCategoryId?.name || "",
+      })),
+    });
   } catch (error) {
     console.error("voiceRoomGifts", error);
     return res.status(500).json({ status: false, message: "Internal Server Error" });

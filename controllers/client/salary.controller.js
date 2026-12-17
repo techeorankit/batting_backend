@@ -15,7 +15,10 @@ const me = (req) => req.user.userId;
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
 
 //My Crystals Coin: balance, rates, my host agent, payment methods
-exports.wallet = handle("wallet", (req) => crystal.wallet(me(req)));
+exports.wallet = handle("wallet", async (req) => {
+  const [wallet, estimate] = await Promise.all([crystal.wallet(me(req)), salary.estimate(me(req)).catch((error) => (console.error("salary.estimate", error?.message), null))]);
+  return { ...wallet, salary: estimate };
+});
 exports.sellers = handle("sellers", () => crystal.superSellers());
 //the super coins seller / agency typed by ID on the withdraw screens
 exports.seller = handle("seller", (req) => crystal.sellerById(req.query.id));

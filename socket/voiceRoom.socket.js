@@ -347,7 +347,35 @@ module.exports = (socket) => {
   socket.on("voiceGift", async (data) => {
     const ctx = await requireContext();
     if (!ctx) return;
-    const { receiverId, giftId, giftCount, requestId } = parse(data);
+    const { receiverId, receiverIds, giftId, giftCount, requestId } = parse(data);
+    const announce = (result) =>
+      io.in(svc.socketRoom(ctx.room._id)).emit("voiceRoomGift", {
+        sender: { _id: ctx.userId, name: ctx.name, image: ctx.image },
+        receiver: { _id: result.receiver._id, name: result.receiver.name, image: result.receiver.image },
+        gift: result.gift,
+        giftCount: result.count,
+        totalCoin: result.totalCoin,
+        at: Date.now(),
+      });
+    const pkUpdate = async () => {
+      if (!ctx.room.pk?.endsAt) return;
+      const pk = extras.pkState(await VoiceRoom.findById(ctx.room._id).select("pk").lean());
+      if (pk) io.in(svc.socketRoom(ctx.room._id)).emit("voiceRoomPk", pk);
+    };
+    //"All": one gift to each chosen member
+    if (Array.isArray(receiverIds)) {
+      try {
+        const out = await svc.sendGiftToMany({ room: ctx.room, senderId: ctx.userId, receiverIds, giftId, giftCount, requestId });
+        out.results.forEach(announce);
+        socket.emit("voiceGiftAck", { requestId, coin: out.senderCoin, sent: out.results.length, ...(out.error ? { error: out.error } : {}) });
+        if (out.results.length) await pkUpdate();
+      } catch (error) {
+        if (error instanceof svc.VoiceGiftError) return socket.emit("voiceGiftAck", { requestId, error: error.message });
+        console.error("voiceGift all", error?.message);
+        socket.emit("voiceGiftAck", { requestId, error: "Gift failed, please try again." });
+      }
+      return;
+    }
     try {
       const result = await svc.sendGift({ room: ctx.room, senderId: ctx.userId, receiverId, giftId, giftCount, requestId });
       if (result.duplicate) return socket.emit("voiceGiftAck", { requestId, duplicate: true });
