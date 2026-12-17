@@ -36,14 +36,14 @@ module.exports = (socket) => {
   });
 
   socket.on("dmSend", async (data) => {
-    const { toUserId, text, clientId } = parse(data);
+    const { toUserId, text, image, clientId } = parse(data);
     const me = socket.data.dmUserId;
     if (!me) return fail("Chat is not connected yet.", clientId);
     const now = Date.now();
     if (socket.data.dmLastSendAt && now - socket.data.dmLastSendAt < SEND_INTERVAL_MS) return fail("You are sending too fast.", clientId);
     socket.data.dmLastSendAt = now;
     try {
-      const r = await dm.send({ senderId: me, receiverId: toUserId, text, clientId });
+      const r = await dm.send({ senderId: me, receiverId: toUserId, text, image, clientId });
       socket.emit("dmAck", { clientId: clientId || "", message: r.message });
     } catch (error) {
       if (error instanceof dm.DmError) return fail(error.message, clientId);

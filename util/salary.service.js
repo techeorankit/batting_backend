@@ -111,7 +111,7 @@ const savePolicy = async (type, body = {}) => {
 
 const settings = async () => {
   const c = await getConfig();
-  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, giftCrystalPercent: c.giftCrystalPercent ?? 100, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, withdrawNeedsAgency: true };
+  return { crystalsPerDollar: c.crystalsPerDollar ?? 4800, giftCrystalPercent: c.giftCrystalPercent ?? 100, coinsPerCrystal: c.coinsPerCrystal ?? 1, sellerCoinsPerCrystal: c.sellerCoinsPerCrystal ?? 1, minCrystalWithdraw: c.minCrystalWithdraw ?? 48000, minCrystalTransfer: c.minCrystalTransfer ?? 4800, minCrystalRecharge: c.minCrystalRecharge ?? 49000, crystalWithdrawFromDay: c.crystalWithdrawFromDay ?? 1, crystalWithdrawTips: c.crystalWithdrawTips ?? "", salaryAutoPay: c.salaryAutoPay !== false, salaryPaysHost: c.salaryPaysHost === true, withdrawNeedsAgency: true };
 };
 
 const saveSettings = async (body = {}) => {
@@ -126,6 +126,7 @@ const saveSettings = async (body = {}) => {
   if (body.crystalWithdrawFromDay !== undefined) set.crystalWithdrawFromDay = Math.round(num(body.crystalWithdrawFromDay, "Withdraw opens on day", { min: 1, max: 28 }));
   if (body.crystalWithdrawTips !== undefined) set.crystalWithdrawTips = String(body.crystalWithdrawTips).replace(/[\u0000-\u0009\u000b-\u001f]/g, " ").trim().slice(0, 2000);
   if (body.salaryAutoPay !== undefined) set.salaryAutoPay = body.salaryAutoPay === true || body.salaryAutoPay === "true";
+  if (body.salaryPaysHost !== undefined) set.salaryPaysHost = body.salaryPaysHost === true || body.salaryPaysHost === "true";
   if (body.withdrawNeedsAgency !== undefined) set.withdrawNeedsAgency = true;
   await require("./royalConfig").updateConfig(set);
   return settings();
@@ -268,7 +269,8 @@ const ROLES = [
 ];
 
 /**
- * Pays a finished month: one record per qualified host, crystals to the host, the agency owner and the BD.
+ * Pays a finished month: one record per qualified host, crystals to the agency owner and the BD, and to the host only
+ * when salaryPaysHost is on (hosts normally get their gift crystals 1:1 the moment a gift arrives, so no second payment).
  * Safe to run again: a paid record is skipped and each credit has its own request ID.
  */
 const settle = async (month, by = "auto") => {
@@ -293,7 +295,9 @@ const settle = async (month, by = "auto") => {
         validDays: r.validDays,
         totalUsd: r.totalUsd,
         settledBy: by,
-        ...Object.fromEntries(ROLES.map(([role, field, who]) => [role, { userId: who(r) || null, usd: r[field], crystals: Math.round(r[field] * cfg.crystalsPerDollar) }])),
+        ...Object.fromEntries(
+          ROLES.map(([role, field, who]) => [role, { userId: who(r) || null, usd: r[field], crystals: role === "host" && !cfg.salaryPaysHost ? 0 : Math.round(r[field] * cfg.crystalsPerDollar) }]),
+        ),
       });
     } catch (error) {
       if (error?.code !== 11000) throw error;
@@ -424,19 +428,22 @@ const estimate = async (userId) => {
       validDays: mineRow.validDays,
       usd: money(mineRow.hostSalary),
       crystals: toCrystals(mineRow.hostSalary),
+      //off: the host got their gift crystals right away, the chart only shows the level
+      paidBySalary: cfg.salaryPaysHost,
       next: next ? { level: next.level, target: next.target, days: next.days, hours: next.hours, usd: next.hostSalary, coinsNeeded: Math.max(0, next.target - mineRow.income) } : null,
     });
   }
   const sumRole = (role, field, match) => {
     const mine = rows.filter(match);
     const usd = money(mine.reduce((s, r) => s + r[field], 0));
-    roles.push({ role, hosts: mine.length, qualified: mine.filter((r) => r.level > 0).length, income: mine.reduce((s, r) => s + r.income, 0), usd, crystals: toCrystals(usd) });
+    roles.push({ role, hosts: mine.length, qualified: mine.filter((r) => r.level > 0).length, income: mine.reduce((s, r) => s + r.income, 0), usd, crystals: toCrystals(usd), paidBySalary: true });
   };
   if (owned.length) sumRole("agency", "agencySalary", (r) => String(r.agency?.ownerUserId) === me);
   if (assigned.length || require("./bd.service").isBd(user)) sumRole("bd", "bdSalary", (r) => String(r.agency?.bdUserId) === me);
 
-  const totalUsd = money(roles.reduce((s, r) => s + r.usd, 0));
-  return { month, crystalsPerDollar: cfg.crystalsPerDollar, giftCrystalPercent: cfg.giftCrystalPercent, roles, totalUsd, totalCrystals: toCrystals(totalUsd) };
+  //what the monthly payout will bring (a host share that is not paid is left out)
+  const totalUsd = money(roles.filter((r) => r.paidBySalary).reduce((s, r) => s + r.usd, 0));
+  return { month, crystalsPerDollar: cfg.crystalsPerDollar, giftCrystalPercent: cfg.giftCrystalPercent, salaryPaysHost: cfg.salaryPaysHost, roles, totalUsd, totalCrystals: toCrystals(totalUsd) };
 };
 
 module.exports = {

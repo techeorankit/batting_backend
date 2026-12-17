@@ -8,6 +8,7 @@ const DirectMessage = require("../models/directMessage.model");
 const DmThread = require("../models/dmThread.model");
 const VoiceRoom = require("../models/voiceRoom.model");
 const { notify } = require("./push.service");
+const { cleanChatImage } = require("./chatImage");
 
 class DmError extends Error {}
 
@@ -32,12 +33,17 @@ const relation = async (me, other) => {
   return { isFollowing: Boolean(iFollow), followsMe: Boolean(followsMe), isSeller, canMessage: String(me) !== String(other) && Boolean(iFollow || wroteToMe || isSeller) };
 };
 
-const toJson = (m) => ({ _id: m._id, senderId: m.senderId, receiverId: m.receiverId, text: m.text, clientId: m.clientId || "", readAt: m.readAt, createdAt: m.createdAt });
+const toJson = (m) => ({ _id: m._id, senderId: m.senderId, receiverId: m.receiverId, text: m.text || "", image: m.image || "", clientId: m.clientId || "", readAt: m.readAt, createdAt: m.createdAt });
 
-/** Stores and delivers one message; a resend with the same clientId returns the stored one. */
-const send = async ({ senderId, receiverId, text, clientId = "" }) => {
+const PHOTO_LABEL = "📷 Photo";
+
+/** Stores and delivers one message (text, a photo, or both); a resend with the same clientId returns the stored one. */
+const send = async ({ senderId, receiverId, text, image = "", clientId = "" }) => {
   const body = String(text || "").replace(/[\u0000-\u0008\u000b-\u001f]/g, " ").trim().slice(0, MAX_TEXT);
-  if (!body) throw new DmError("Write a message.");
+  const photo = cleanChatImage(image);
+  if (image && !photo) throw new DmError("This photo cannot be sent.");
+  if (!body && !photo) throw new DmError("Write a message.");
+  const preview = body || PHOTO_LABEL;
   if (!mongoose.Types.ObjectId.isValid(receiverId)) throw new DmError("Invalid user.");
   if (String(senderId) === String(receiverId)) throw new DmError("You cannot message yourself.");
   const cid = String(clientId || "").slice(0, 64);
@@ -53,7 +59,7 @@ const send = async ({ senderId, receiverId, text, clientId = "" }) => {
   const key = keyOf(senderId, receiverId);
   let msg;
   try {
-    msg = await DirectMessage.create({ key, senderId, receiverId, text: body, clientId: cid });
+    msg = await DirectMessage.create({ key, senderId, receiverId, text: body, image: photo, clientId: cid });
   } catch (error) {
     if (error?.code === 11000 && cid) return { duplicate: true, message: toJson(await DirectMessage.findOne({ senderId, clientId: cid }).lean()) };
     throw error;
@@ -61,7 +67,7 @@ const send = async ({ senderId, receiverId, text, clientId = "" }) => {
   await DmThread.updateOne(
     { key },
     {
-      $set: { users: [oid(senderId), oid(receiverId)], lastText: body, lastSenderId: senderId, lastAt: msg.createdAt },
+      $set: { users: [oid(senderId), oid(receiverId)], lastText: preview, lastSenderId: senderId, lastAt: msg.createdAt },
       $inc: { [`unread.${receiverId}`]: 1 },
     },
     { upsert: true },
@@ -72,7 +78,7 @@ const send = async ({ senderId, receiverId, text, clientId = "" }) => {
     io.in(dmRoom(receiverId)).emit("dmMessage", { message: json, from: { _id: sender._id, name: sender.name } });
     io.in(dmRoom(senderId)).emit("dmMessage", { message: json }); //the sender's other devices
   }
-  notify(receiverId, { title: sender.name || "New message", body: body.slice(0, 120), type: "DM", extra: { userId: String(senderId) } });
+  notify(receiverId, { title: sender.name || "New message", body: preview.slice(0, 120), type: "DM", extra: { userId: String(senderId) } });
   return { duplicate: false, message: json };
 };
 

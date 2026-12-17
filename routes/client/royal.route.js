@@ -130,6 +130,7 @@ route.get("/dm/threads", ...guard, C.dmThreads);
 route.get("/dm/history", ...guard, C.dmHistory);
 route.post("/dm/send", ...guard, C.dmSend);
 route.post("/dm/read", ...guard, C.dmRead);
+route.post("/chat/image", ...guard, singleImage, C.chatImage); //photo for a DM or a voice-room chat
 
 //Account & Password (Account login)
 route.get("/account/security", ...guard, C.accountSecurity);

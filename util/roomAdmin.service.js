@@ -5,6 +5,7 @@ const VoiceRoom = require("../models/voiceRoom.model");
 const User = require("../models/user.model");
 const History = require("../models/history.model");
 const svc = require("./voiceRoom.service");
+const roomCountries = require("./roomCountry.service");
 const { HISTORY_TYPE, VOICE_ROOM_SEAT_COUNTS } = require("../types/constant");
 
 class RoomAdminError extends Error {}
@@ -47,6 +48,7 @@ const list = async (q = {}) => {
   if (clean(q.name, 40)) and.push({ name: { $regex: escape(clean(q.name, 40)), $options: "i" } });
   if (clean(q.tag, 20)) and.push({ category: clean(q.tag, 20).toLowerCase() });
   if (clean(q.roomId, 20)) and.push({ roomId: clean(q.roomId, 20) });
+  if (clean(q.country, 40)) and.push(await roomCountries.filterFor(q.country)); //a country, or "global"
   if (q.hide === "yes") and.push({ isHidden: true });
   if (q.hide === "no") and.push({ isHidden: { $ne: true } });
   if (q.recommended === "true") and.push({ isRecommended: true });
@@ -68,7 +70,7 @@ const list = async (q = {}) => {
     { $group: { _id: "$voiceRoomId", coins: { $sum: "$userCoin" } } },
   ]);
   const byRoom = new Map(charm.map((c) => [String(c._id), c.coins]));
-  return { total, tags: await VoiceRoom.distinct("category"), rows: rooms.map((r) => rowOf(r, byRoom.get(String(r._id)))) };
+  return { total, tags: await VoiceRoom.distinct("category"), countries: await roomCountries.countries(), rows: rooms.map((r) => rowOf(r, byRoom.get(String(r._id)))) };
 };
 
 /** Ban (suspend) / hide / pin / recommend switches. */
@@ -102,6 +104,8 @@ const revise = async ({ id, fields = {} }) => {
     room.name = name;
   }
   if (fields.category !== undefined) room.category = clean(fields.category, MAX_TEXT.category).toLowerCase() || room.category;
+  //Global ("" / "global") or a country name; the room then shows under that country tab in the app
+  if (fields.country !== undefined) room.country = roomCountries.roomCountryValue(fields.country);
   if (fields.announcement !== undefined) room.announcement = clean(fields.announcement, MAX_TEXT.announcement);
   if (fields.welcomeMessage !== undefined) room.welcomeMessage = clean(fields.welcomeMessage, MAX_TEXT.welcomeMessage);
   if (fields.removeCover === true || fields.removeCover === "true") room.coverImage = "";

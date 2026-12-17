@@ -6,6 +6,7 @@ const VoiceRoom = require("../models/voiceRoom.model");
 const VoiceRoomMember = require("../models/voiceRoomMember.model");
 const svc = require("../util/voiceRoom.service");
 const extras = require("../util/roomExtras.service");
+const { cleanChatImage } = require("../util/chatImage");
 const { VOICE_ROOM_ROLE } = require("../types/constant");
 
 const parse = (data) => {
@@ -281,10 +282,14 @@ module.exports = (socket) => {
     if (socket.data.voiceLastMessageAt && now - socket.data.voiceLastMessageAt < MESSAGE_INTERVAL_MS) return;
     socket.data.voiceLastMessageAt = now;
 
-    const text = String(parse(data).text || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 300);
-    if (!text) return;
+    const body = parse(data);
+    const text = String(body.text || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 300);
+    //a photo: uploaded first (POST /api/client/royal/chat/image), only our stored path is accepted
+    const image = cleanChatImage(body.image);
+    if (body.image && !image) return fail("This photo cannot be sent.");
+    if (!text && !image) return;
     if (await extras.isMuted(ctx.roomObjectId, ctx.userId)) return fail("You are forbidden to chat in this room.");
-    io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomMessage", { type: "text", text, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: now });
+    io.in(svc.socketRoom(ctx.roomObjectId)).emit("voiceRoomMessage", { type: image ? "image" : "text", text, image, user: ctx.look || { _id: ctx.userId, name: ctx.name, image: ctx.image }, at: now });
     if (ctx.isDemo) require("../util/voiceRoomDemo").react(ctx.roomObjectId, "message", ctx.name);
   });
 

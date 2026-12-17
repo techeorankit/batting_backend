@@ -402,6 +402,28 @@ test("direct messages: follow to write, replies allowed, live delivery, unread a
   await assert.rejects(dm.send({ senderId: a._id, receiverId: a._id, text: "me" }), /yourself/);
 });
 
+test("direct messages: a photo alone or with text; only our stored pictures are accepted", async () => {
+  const UserFollow = require("../models/userFollow.model");
+  const dm = require("../util/dm.service");
+  const { cleanChatImage } = require("../util/chatImage");
+  const [a, b] = await Promise.all([user("PicA"), user("PicB")]);
+  await UserFollow.create({ followerId: a._id, followingId: b._id });
+
+  assert.equal(cleanChatImage("storage\\1734.jpg"), "storage/1734.jpg");
+  for (const bad of ["https://evil.example/x.jpg", "storage/../setting.js", "storage/a.svga", "uploads/a.png"]) assert.equal(cleanChatImage(bad), "");
+
+  const pic = await dm.send({ senderId: a._id, receiverId: b._id, image: "storage/1734000.jpg", clientId: "p1" });
+  assert.equal(pic.message.image, "storage/1734000.jpg");
+  assert.equal(pic.message.text, "");
+  assert.equal((await dm.threads({ me: b._id })).threads[0].lastText, "📷 Photo");
+  const both = await dm.send({ senderId: a._id, receiverId: b._id, text: "look", image: "storage/1734001.png" });
+  assert.deepEqual([both.message.text, both.message.image], ["look", "storage/1734001.png"]);
+  assert.equal((await dm.threads({ me: b._id })).threads[0].lastText, "look");
+  await assert.rejects(dm.send({ senderId: a._id, receiverId: b._id, image: "https://evil.example/x.jpg" }), /cannot be sent/);
+  await assert.rejects(dm.send({ senderId: a._id, receiverId: b._id, text: "  " }), /Write a message/);
+  assert.deepEqual((await dm.history({ me: b._id, other: a._id })).messages.map((m) => m.image), ["storage/1734001.png", "storage/1734000.jpg"]);
+});
+
 test("agency application: validated, one open at a time, decided once; seller list shows WhatsApp", async () => {
   const bd = require("../util/bd.service");
   const social = require("../util/social.service");

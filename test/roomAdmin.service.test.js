@@ -94,3 +94,33 @@ test("revise, mic positions, gift history and clean chat", async () => {
   await roomAdmin.clearChat({ id: r._id });
   assert.deepEqual(emitted.map((e) => [e.room, e.event]), [[svc.socketRoom(r._id), "voiceRoomChatCleared"]]);
 });
+
+test("country tabs: admin list (defaults first), Global = rooms of countries without a tab, room set to Global or a country", async () => {
+  const RoyalConfig = require("../models/royalConfig.model");
+  const rc = require("../util/roomCountry.service");
+  const { clearCache } = require("../util/royalConfig");
+  await RoyalConfig.deleteMany({});
+  clearCache();
+  assert.deepEqual((await rc.countries()).map((c) => c.key), ["india", "pakistan", "nepal", "bangladesh"]);
+
+  assert.throws(() => rc.normalize([{ name: "India", code: "IN" }, { name: "india" }]), /twice/);
+  assert.throws(() => rc.normalize([{ name: "Global" }]), /always shown/);
+  const list = rc.normalize([{ name: "United Arab Emirates", code: "ae" }, { name: "India", code: "IN", flag: "🇮🇳" }]);
+  assert.deepEqual(list[0], { key: "united arab emirates", name: "United Arab Emirates", code: "AE", flag: "🇦🇪" });
+  await RoyalConfig.updateOne({ key: "main" }, { $set: { roomCountries: list } }, { upsert: true });
+  clearCache();
+
+  const owner = await user("CountryOwner");
+  const inRoom = await room(owner, { name: "Desi", country: "india" });
+  const usRoom = await room(owner, { name: "Yanks", country: "united states" });
+  const noRoom = await room(owner, { name: "Nowhere", country: "" });
+  const ids = (rows) => rows.map((r) => String(r._id)).sort();
+  assert.deepEqual(ids((await roomAdmin.list({ country: "india", limit: 100 })).rows), [String(inRoom._id)]);
+  const global = ids((await roomAdmin.list({ country: "global", limit: 100 })).rows);
+  assert.ok(global.includes(String(usRoom._id)) && global.includes(String(noRoom._id)) && !global.includes(String(inRoom._id)));
+
+  assert.equal((await roomAdmin.revise({ id: inRoom._id, fields: { country: "Global" } })).country, "");
+  assert.ok(ids((await roomAdmin.list({ country: "global", limit: 100 })).rows).includes(String(inRoom._id)));
+  assert.equal((await roomAdmin.revise({ id: usRoom._id, fields: { country: "United Arab Emirates" } })).country, "united arab emirates");
+  assert.deepEqual(ids((await roomAdmin.list({ country: "united arab emirates", limit: 100 })).rows), [String(usRoom._id)]);
+});

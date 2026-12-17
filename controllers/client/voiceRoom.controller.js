@@ -1,3 +1,4 @@
+const roomCountries = require("../../util/roomCountry.service");
 const mongoose = require("mongoose");
 
 const VoiceRoom = require("../../models/voiceRoom.model");
@@ -176,7 +177,9 @@ exports.listVoiceRooms = async (req, res) => {
 
     //hidden rooms (admin Room list) stay reachable by link but are not listed
     const filter = { isActive: true, isSuspended: false, isDemo: { $ne: true }, isHidden: { $ne: true }, mode: req.query.mode === "video" ? "video" : { $ne: "video" } };
-    if (tab === "country" && country) filter.country = country;
+    //country tabs come from the admin (Royal Settings); "global" = rooms of countries without a tab
+    if (tab === "global") Object.assign(filter, await roomCountries.filterFor("global"));
+    else if (tab === "country" && country) Object.assign(filter, await roomCountries.filterFor(country));
     if (tab === "recommend") filter.isRecommended = true;
     if (category) filter.category = category;
     if (search) {
@@ -207,6 +210,16 @@ exports.listVoiceRooms = async (req, res) => {
     });
   } catch (error) {
     console.error("listVoiceRooms", error);
+    return res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
+//tabs of the room list after Hot / New: Global, then the countries the admin picked
+exports.roomCountries = async (req, res) => {
+  try {
+    return res.status(200).json({ status: true, message: "Success", data: { global: true, countries: await roomCountries.countries() } });
+  } catch (error) {
+    console.error("roomCountries", error);
     return res.status(500).json({ status: false, message: "Internal Server Error" });
   }
 };

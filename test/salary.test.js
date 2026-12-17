@@ -85,7 +85,7 @@ test("level: the target and the days with enough hours must both be met", () => 
   assert.equal(salary.levelOf(policy, 11000000, days(16, 150)).level.level, 10);
 });
 
-test("a month is paid once: host, agency owner and BD get crystals", async () => {
+test("a month is paid once: agency owner and BD get crystals; the host only when salaryPaysHost is on", async () => {
   const audio = await agencyWithHost("voice");
   await micDays(audio.hostUser._id, 25, 130);
   await History.create({ uniqueId: `g${++g}`, type: HISTORY_TYPE.GIFT_IN_VOICE_ROOM, userId: audio.owner._id, receiverUserId: audio.hostUser._id, userCoin: 85000, createdAt: at(10) });
@@ -109,15 +109,26 @@ test("a month is paid once: host, agency owner and BD get crystals", async () =>
 
   const paid = await salary.settle(MONTH, "admin@test");
   assert.equal(paid.paid, 2);
-  assert.equal(await crystalsOf(audio.hostUser), Math.round(6.8 * 4800));
+  //hosts got their gift crystals 1:1 when the gifts arrived: no second payment (salaryPaysHost is off by default)
+  assert.equal(await crystalsOf(audio.hostUser), 0);
   assert.equal(await crystalsOf(audio.owner), Math.round(1.2 * 4800));
   assert.equal(await crystalsOf(audio.bd), Math.round(0.6 * 4800));
-  assert.equal(await crystalsOf(live.hostUser), Math.round(1.7 * 4800));
+  assert.equal(await crystalsOf(live.hostUser), 0);
   assert.equal(await crystalsOf(idle.hostUser), 0);
+  const record = await SalaryRecord.findOne({ month: MONTH, hostId: audio.host._id }).lean();
+  assert.deepEqual([record.host.usd, record.host.crystals, record.status], [6.8, 0, "paid"]);
 
   const again = await salary.settle(MONTH, "auto");
   assert.deepEqual([again.paid, again.skipped], [0, 2]);
-  assert.equal(await crystalsOf(audio.hostUser), Math.round(6.8 * 4800));
+  assert.equal(await crystalsOf(audio.owner), Math.round(1.2 * 4800));
+
+  //switched on in the admin: the host's share is paid too (a month not paid yet)
+  await salary.saveSettings({ salaryPaysHost: true });
+  await History.create({ uniqueId: `g${++g}`, type: HISTORY_TYPE.GIFT_IN_LIVE, userId: live.owner._id, hostId: live.host._id, userCoin: 25000, createdAt: new Date("2026-08-10T06:30:00.000Z") });
+  await LiveBroadcastHistory.insertMany(Array.from({ length: 25 }, (_, i) => ({ hostId: live.host._id, duration: "02:10:00", createdAt: new Date(Date.UTC(2026, 7, i + 2, 6, 30)) })));
+  await salary.settle("2026-08", "admin@test");
+  assert.equal(await crystalsOf(live.hostUser), Math.round(1.7 * 4800));
+  await salary.saveSettings({ salaryPaysHost: false });
 
   // The agency report uses received gifts, mic time and paid monthly records.
   const FamilyMember = require("../models/familyMember.model");
@@ -127,7 +138,7 @@ test("a month is paid once: host, agency owner and BD get crystals", async () =>
   await FamilyMember.create({ familyId: audioFamily._id, userId: audio.hostUser._id, role: "member" });
   const report = await family.report({ familyId: audioFamily._id, viewerId: audio.owner._id, from: "2026-09-01", to: "2026-09-30" });
   const hostRow = report.rows.find((x) => String(x.user._id) === String(audio.hostUser._id));
-  assert.deepEqual([hostRow.income, hostRow.minutes, hostRow.activeDays, hostRow.hostSalary, hostRow.agentSalary, hostRow.bdSalary], [85000, 3250, 25, 6.8, 1.2, 0.6]);
+  assert.deepEqual([hostRow.income, hostRow.minutes, hostRow.activeDays, hostRow.hostSalary, hostRow.agentSalary, hostRow.bdSalary], [85000, 3250, 25, 0, 1.2, 0.6]); //host share not paid again (gift crystals came 1:1)
   const partial = await family.report({ familyId: audioFamily._id, viewerId: audio.hostUser._id, from: "2026-09-10", to: "2026-09-10" });
   assert.deepEqual([partial.rows.length, partial.rows[0].income, partial.rows[0].minutes, partial.rows[0].hostSalary], [1, 85000, 130, null]);
 
@@ -404,7 +415,9 @@ test("Withdraw screen: this month's salary for the host, the agency owner and th
 
   const host = await salary.estimate(a.hostUser._id);
   assert.equal(host.month, today);
-  assert.deepEqual(host.roles.map((r) => [r.role, r.level, r.income, r.usd, r.crystals]), [["host", 2, 45000, 3.4, Math.round(3.4 * 4800)]]);
+  assert.deepEqual(host.roles.map((r) => [r.role, r.level, r.income, r.usd, r.crystals, r.paidBySalary]), [["host", 2, 45000, 3.4, Math.round(3.4 * 4800), false]]);
+  //the host's chart salary is not paid again (gift crystals came 1:1), so nothing is due at month end
+  assert.deepEqual([host.salaryPaysHost, host.totalUsd, host.totalCrystals], [false, 0, 0]);
   assert.deepEqual([host.roles[0].next.level, host.roles[0].next.coinsNeeded, host.roles[0].next.usd], [3, 35000, 6.8]);
 
   const owner = await salary.estimate(a.owner._id);

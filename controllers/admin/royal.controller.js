@@ -302,7 +302,8 @@ exports.getSettings = wrap("getSettings", async (req, res) => {
     StoreItem.find({ category: { $ne: "special_id" } }).sort({ category: 1, sort: 1, name: 1 }).select("_id name image category isActive").lean(),
     Gift.find({ isDelete: false }).sort({ coin: 1 }).select("_id image coin type filename").lean(),
   ]);
-  return res.status(200).json({ status: true, message: "Success", data: { ...config, cpItemOptions, giftOptions } });
+  const roomCountries = await require("../../util/roomCountry.service").countries();
+  return res.status(200).json({ status: true, message: "Success", data: { ...config, roomCountries, cpItemOptions, giftOptions } });
 });
 
 exports.updateSettings = wrap("updateSettings", async (req, res) => {
@@ -345,6 +346,16 @@ exports.updateSettings = wrap("updateSettings", async (req, res) => {
     if (ids.length > 2) return fail(res, "Choose up to 2 star gifts.");
     if ((await Gift.countDocuments({ _id: { $in: ids }, isDelete: false })) !== ids.length) return fail(res, "A star gift no longer exists.");
     set.starGiftIds = ids;
+  }
+  //country tabs of the voice-room list in the app
+  if (Array.isArray(req.body?.roomCountries)) {
+    const rc = require("../../util/roomCountry.service");
+    try {
+      set.roomCountries = rc.normalize(req.body.roomCountries);
+    } catch (error) {
+      if (error instanceof rc.RoomCountryError) return fail(res, error.message);
+      throw error;
+    }
   }
   if (set.referralCoins !== undefined && (set.referralCoins < 0 || set.referralCoins > 1000000)) return fail(res, "Invite reward must be 0 to 1,000,000 coins.");
   if (set.referralWindowDays !== undefined && (set.referralWindowDays < 1 || set.referralWindowDays > 365)) return fail(res, "Invite code window must be 1 to 365 days.");

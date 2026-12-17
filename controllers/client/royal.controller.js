@@ -219,7 +219,12 @@ exports.socialRelation = handle("socialRelation", (req) => dmSvc.relation(me(req
 exports.dmThreads = handle("dmThreads", (req) => dmSvc.threads({ me: me(req) }));
 exports.dmHistory = handle("dmHistory", (req) => dmSvc.history({ me: me(req), other: req.query.userId, before: req.query.before }));
 //REST fallback when the socket is down (same rules and de-duplication as the socket event)
-exports.dmSend = handle("dmSend", (req) => dmSvc.send({ senderId: me(req), receiverId: req.body?.toUserId, text: req.body?.text, clientId: req.body?.clientId }));
+exports.dmSend = handle("dmSend", (req) => dmSvc.send({ senderId: me(req), receiverId: req.body?.toUserId, text: req.body?.text, image: req.body?.image, clientId: req.body?.clientId }));
+//a photo for a chat (user-to-user or voice room): stored first, then sent as { image: path }
+exports.chatImage = handle("chatImage", (req) => {
+  if (!req.file) throw new dmSvc.DmError("Choose a photo to send.");
+  return { image: filePath(req.file) };
+});
 exports.dmRead = handle("dmRead", (req) => dmSvc.markRead({ me: me(req), other: req.body?.userId }));
 
 // ───────── Agency application (BD Centre) ─────────

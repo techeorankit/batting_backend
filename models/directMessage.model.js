@@ -6,7 +6,8 @@ const directMessageSchema = new mongoose.Schema(
     key: { type: String, required: true },
     senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     receiverId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-    text: { type: String, trim: true, required: true },
+    text: { type: String, trim: true, default: "" },
+    image: { type: String, default: "" }, //photo (path of an uploaded picture); a message has text, a photo or both
     clientId: { type: String, default: "" }, //sender's id for the message: a resend is not stored twice
     readAt: { type: Date, default: null },
   },

@@ -154,6 +154,8 @@ const profile = async ({ viewerId, userId }) => {
     canWithdraw: isSelf ? await canWithdraw(user) : false,
     //profile Withdraw button: only after creating or joining an agency (see crystal.service withdrawAccess)
     showWithdraw: isSelf ? (await require("./crystal.service").withdrawAccess(userId)).allowed : false,
+    //own profile: crystal balance (gifts received 1:1 + agency / BD salary)
+    crystals: isSelf ? (await User.findById(userId).select("crystals").lean())?.crystals || 0 : 0,
   };
 };
 

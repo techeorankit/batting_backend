@@ -30,6 +30,11 @@ const cpRewardSchema = new mongoose.Schema(
   },
   { _id: false },
 );
+//country tab of the voice-room list in the app ("key" = the lower-case country name rooms and users store)
+const roomCountrySchema = new mongoose.Schema(
+  { key: { type: String, required: true }, name: { type: String, default: "" }, code: { type: String, default: "" }, flag: { type: String, default: "" } },
+  { _id: false },
+);
 const prizeSchema = new mongoose.Schema({ label: { type: String, default: "" }, coins: { type: Number, min: 0, default: 0 }, weight: { type: Number, min: 0, default: 1 } }, { _id: false });
 
 const royalConfigSchema = new mongoose.Schema(
@@ -55,7 +60,10 @@ const royalConfigSchema = new mongoose.Schema(
     minCrystalRecharge: { type: Number, min: 1, default: 49000 }, //Recharge By Salary minimum
     crystalWithdrawFromDay: { type: Number, min: 1, max: 28, default: 1 }, //Official Withdraw opens on this day of the month (India time)
     crystalWithdrawTips: { type: String, trim: true, default: "The staff will complete the withdrawal review within 3 working days.\nTransfer fees are paid by the user.\nTips: The final interpretation of this feature belongs to the official platform." }, //Kind tips on the Official Withdraw screen
-    salaryAutoPay: { type: Boolean, default: true }, //settle last month automatically on the 1st (India time)
+    salaryAutoPay: { type: Boolean, default: true },
+    //the host's own share of the monthly salary; off by default because hosts already get gift crystals 1:1 right away
+    //(agency owners and BDs are always paid their share from the policy chart)
+    salaryPaysHost: { type: Boolean, default: false }, //settle last month automatically on the 1st (India time)
     withdrawNeedsAgency: { type: Boolean, default: true }, //Withdraw (profile) only for users who created or joined an agency (coin sellers always)
     cpInviteCoins: { type: Number, min: 0, default: 0 },
 
@@ -81,7 +89,17 @@ const royalConfigSchema = new mongoose.Schema(
     referralCoins: { type: Number, min: 0, default: 1000 }, //paid to the inviter per new account
     referralWindowDays: { type: Number, min: 1, max: 90, default: 7 }, //how long after sign-up a code can be entered
     roomThemes: { type: [roomThemeSchema], default: [] },
-    defaultRoomTheme: { type: String, default: "" }, //key of every room's background unless the owner / admin picks another
+    defaultRoomTheme: { type: String, default: "" },
+    //voice-room list tabs after Hot / New: "Global" (rooms of every other country, or set to Global) then these countries
+    roomCountries: {
+      type: [roomCountrySchema],
+      default: [
+        { key: "india", name: "India", code: "IN", flag: "🇮🇳" },
+        { key: "pakistan", name: "Pakistan", code: "PK", flag: "🇵🇰" },
+        { key: "nepal", name: "Nepal", code: "NP", flag: "🇳🇵" },
+        { key: "bangladesh", name: "Bangladesh", code: "BD", flag: "🇧🇩" },
+      ],
+    }, //key of every room's background unless the owner / admin picks another
     wheelEnabled: { type: Boolean, default: true },
     wheelDailySpins: { type: Number, min: 0, max: 20, default: 1 },
     wheelPrizes: {
